@@ -1264,7 +1264,7 @@ const roseUI = (() => {
   $("roseCaveman").onchange = (e) => api("rose_setting", { key: "caveman", value: e.target.checked }, { quiet: true });
   $("roseWake").onchange = (e) => api("rose_setting", { key: "wake", value: e.target.checked }).then(() => setTimeout(load, 2500));
   $("roseClap").onchange = (e) => api("rose_setting", { key: "clap", value: e.target.checked })
-    .then(() => toast(e.target.checked ? "Double clap to talk: on" : "Double clap to talk: off", "ok"));
+    .then(() => toast(e.target.checked ? "Double clap to open Rose: on" : "Double clap to open Rose: off", "ok"));
   $("roseUi").onchange = (e) => api("rose_setting", { key: "ui", value: e.target.value }).then(() => setTimeout(load, 3000));
   $("roseReset").onclick = async () => {
     if (!(await confirmIt("Reset Rose?", "Size, animation, colours and voice go back to the defaults.", "Reset"))) return;

@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld("rose", {
   send: (text, voice) => ipcRenderer.invoke("chat:send", text, voice),
   approve: (callId, ok) => ipcRenderer.invoke("chat:approve", callId, ok),
   stop: () => ipcRenderer.invoke("chat:stop"),
+  setAuto: (on) => ipcRenderer.invoke("chat:auto", on),   // auto-approve Rose's waiting calls in this chat
+  autoState: () => ipcRenderer.invoke("chat:auto-state"),
   history: () => ipcRenderer.invoke("chat:history"),
   media: (p) => ipcRenderer.invoke("chat:media", p),
   theme: () => ipcRenderer.invoke("chat:theme"),
@@ -33,7 +35,7 @@ contextBridge.exposeInMainWorld("rose", {
   files: (source) => ipcRenderer.invoke("chat:files", source),
   // events from main
   onSettings: on("settings"), onHost: on("host"), onChatEv: on("chat-ev"), onTurn: on("turn"),
-  onUserMsg: on("user-msg"), onNewChat: on("new-chat"), onChatVisible: on("chat-visible"),
+  onUserMsg: on("user-msg"), onAuto: on("auto"), onNewChat: on("new-chat"), onChatVisible: on("chat-visible"),
   onCursor: on("cursor"), onLook: on("look"), onJump: on("jump"), onSpeak: on("speak"), onHush: on("hush"), onTyping: on("typing"),
   onFocusInput: on("focus-input"), onBlur: on("blur"),
 });

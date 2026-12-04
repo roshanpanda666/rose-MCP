@@ -1508,7 +1508,7 @@ class Companion(tk.Tk):
         self.menu.add_checkbutton(label='Listen for "Hey Rose" (offline)', variable=self.wake_var,
                                   command=self._toggle_wake)
         self.clap_var = tk.BooleanVar(value=_state().get("clap", False))
-        self.menu.add_checkbutton(label="Double clap to talk", variable=self.clap_var,
+        self.menu.add_checkbutton(label="Double clap to open Rose", variable=self.clap_var,
                                   command=lambda: (_save_state(clap=self.clap_var.get()), self._wake_guard()))
         self.barge_var = tk.BooleanVar(value=barge_wanted())
         self.menu.add_checkbutton(label="Stop talking when I talk", variable=self.barge_var,
@@ -1536,7 +1536,7 @@ class Companion(tk.Tk):
         if self.wake or not any(self.ears):
             return
         self.wake = wake.WakeListener(
-            on_clap=lambda: self.events.put(("hotkey", None)),  # a double clap = the talk hotkey
+            on_clap=lambda: self.events.put(("clap", None)),  # a double clap opens her; the talk hotkey listens
             clap_on=lambda: self.ears[1], wake_on=lambda: self.ears[0],
             on_wake=lambda: self.events.put(("wake", None)),
             on_command=lambda wav: threading.Thread(target=self._transcribe, args=(wav,), daemon=True).start(),
@@ -1632,6 +1632,17 @@ class Companion(tk.Tk):
         if _state().get("hotkey_warned") != msg:  # one notification per distinct problem
             _save_state(hotkey_warned=msg)
             threading.Thread(target=_notify, args=("Rose hotkey", msg), daemon=True).start()
+
+    def _clapped(self):
+        """A double clap: show her and open the chat, but don't listen (the talk hotkey does that)."""
+        if self.ptt:
+            return
+        self.show_from_background()
+        if self.state() != "normal":
+            self.deiconify()
+        self.lift()
+        self.jump_at = time.monotonic()
+        self.chatbox.show(focus=True)
 
     def _hotkey(self):
         cb = self.chatbox
@@ -1776,6 +1787,8 @@ class Companion(tk.Tk):
                 self._apply_sys(val)
             elif kind == "hotkey":
                 self._hotkey()
+            elif kind == "clap":
+                self._clapped()
             elif kind == "hotkey_error":
                 self._hotkey_error(val)
             elif kind == "ptt_heard":

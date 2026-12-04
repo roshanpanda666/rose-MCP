@@ -69,7 +69,7 @@ REDACT_ARGS = {"text", "content", "find", "replace", "append", "value", "pairing
 REDACT_RESULTS = {"read_file", "clipboard_read", "clipboard_history", "browser_read", "ui_read", "ui_list",
                   "agent_browser_read", "agent_browser_snapshot", "screen_ocr", "phone_notifications",
                   "memory_search", "memory_list", "bridge_read", "today_overview", "phone_ui_list",
-                  "phone_contacts", "forge_status", "check_approval"}
+                  "phone_contacts", "forge_status", "check_approval", "memory_recall", "memory_graph"}
 
 
 def _redacted(value: Any) -> str:
@@ -127,6 +127,11 @@ def logged(fn: Callable) -> Callable:
         finally:
             entry["ms"] = round((time.monotonic() - start) * 1000)
             _log(entry)
+            try:  # Rose's linked memory grows from every call (queued: never slows or breaks the call)
+                from rose import mind
+                mind.capture(entry)
+            except Exception:
+                pass
 
     return wrapper
 

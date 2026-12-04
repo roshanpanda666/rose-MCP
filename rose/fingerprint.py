@@ -18,6 +18,10 @@ How a remote call is decided (guard.guarded calls gate()):
    (1-60, default 2), tools that change something for only fingerprint_change_window_minutes (1-60, default 3).
    It also ends after fingerprint_idle_minutes (1-60, default 10) with no calls from that caller, and at once
    when the phone locks. Fresh tools (calls, messages, camera, mic) always need a new fingerprint.
+   Trusted apps (the phone app) get an app session instead: one fingerprint covers every tool, fresh ones
+   included, for fingerprint_app_session_minutes (1-60, default 60). It ends after fingerprint_idle_minutes
+   (default 10) with no calls from the app, in lost-phone mode, lockdown or when fingerprint mode is turned off.
+   A locked phone still refuses every call, but does not end the session.
 5. Live frames (webcam_live_frame / screen_frame) run while the matching stream start was approved for
    this caller, until the phone locks or the stream stops.
 6. Anything else parks: the phone gets a push that opens the approval page; "Approve with fingerprint"
@@ -149,6 +153,11 @@ def change_window_minutes() -> int:
 def idle_minutes() -> int:
     """A window ends after this many minutes without a call from its caller."""
     return _minutes("fingerprint_idle_minutes", 10, 60)
+
+
+def app_session_minutes() -> int:
+    """How long one fingerprint in a trusted Rose app covers every tool (the idle timeout can end it sooner)."""
+    return _minutes("fingerprint_app_session_minutes", 60, 60)
 
 
 def trusted(who: str) -> bool:
@@ -429,7 +438,7 @@ def set_lock_state(state: str, source: str = "guard") -> str:
         prev = _read(LOCK_STATE, {}).get("state")
         _write(LOCK_STATE, {"state": state, "ts": time.time(), "source": source})
     if prev == "unlocked" and state != "unlocked":
-        ended = end_windows(f"phone {state}")
+        ended = end_windows(f"phone {state}", keep_sessions=True)
         _event("phone_" + state, who=source, windows_ended=ended)
         if ended:
             _notify_push("ROSE window closed: phone locked" if state == "locked" else "ROSE window closed: phone unreachable",
@@ -478,13 +487,13 @@ def window_active(who: str, read_only: bool = True) -> bool:
     return bool(w) and _live(w, time.time(), read_only)
 
 
-def use_window(who: str, read_only: bool) -> bool:
-    """Check the window and, when it covers the call, reset its idle timer."""
+def use_window(who: str, read_only: bool, fresh: bool = False) -> bool:
+    """Check the window and, when it covers the call, reset its idle timer. Only an app session covers fresh calls."""
     with _file_lock:
         now = time.time()
         w = _read(WINDOWS, {})
         v = w.get(who)
-        if not v or not _live(v, now, read_only):
+        if not v or not _live(v, now, read_only) or (fresh and not (v.get("session") and trusted(who))):
             return False
         v["last_used"] = now
         _write(WINDOWS, w)
@@ -495,19 +504,32 @@ def open_window(who: str, approval_id: str) -> None:
     with _file_lock:
         now = time.time()
         w = {k: v for k, v in _read(WINDOWS, {}).items() if _live(v, now)}
+        if trusted(who):  # the Rose apps: one fingerprint covers every tool for the app session
+            until = now + 60 * app_session_minutes()
+            w[who] = {"until": until, "change_until": until, "last_used": now, "approval_id": approval_id,
+                      "session": True}
+            _write(WINDOWS, w)
+            _event("session_opened", who=who, minutes=app_session_minutes(), idle_minutes=idle_minutes())
+            return
         w[who] = {"until": now + 60 * window_minutes(), "change_until": now + 60 * change_window_minutes(),
                   "last_used": now, "approval_id": approval_id}
         _write(WINDOWS, w)
     _event("window_opened", who=who, minutes=window_minutes(), change_minutes=change_window_minutes())
 
 
-def end_windows(reason: str = "") -> int:
-    """End every fingerprint window and live-view ticket; returns how many were active."""
+def end_windows(reason: str = "", keep_sessions: bool = False) -> int:
+    """End every fingerprint window and live-view ticket; returns how many were active.
+    keep_sessions=True (the phone locking) leaves the Rose apps' sessions open: the idle timeout still ends them."""
     with _file_lock:
         now = time.time()
-        n = sum(1 for v in _read(WINDOWS, {}).values() if _live(v, now))
+        live = {k: v for k, v in _read(WINDOWS, {}).items() if _live(v, now)}
+        kept = {k: v for k, v in live.items() if keep_sessions and v.get("session")}
+        n = len(live) - len(kept)
         n += sum(1 for c in _read(STREAMS, {}).values() for u in c.values() if float(u) > now)
-        WINDOWS.unlink(missing_ok=True)
+        if kept:
+            _write(WINDOWS, kept)
+        else:
+            WINDOWS.unlink(missing_ok=True)
         STREAMS.unlink(missing_ok=True)
     if n:
         _event("windows_ended", reason=reason, count=n)
@@ -538,11 +560,12 @@ def status() -> dict:
     return {"mode": mode(), "passkeys": [p["name"] for p in list_passkeys() + list_device_keys()],
             "phone": _read(LOCK_STATE, {}).get("state", "unknown"), "lost_mode": lost_armed(),
             "window_minutes": window_minutes(), "change_window_minutes": change_window_minutes(),
-            "idle_minutes": idle_minutes(),
+            "idle_minutes": idle_minutes(), "app_session_minutes": app_session_minutes(),
             "trusted": [c for c in (load_config().get("fingerprint_trusted_clients", ["Phone app"]) or [])
                         if isinstance(c, str)],
             "windows": {k: {"read_s": int(v["until"] - now),
-                            "change_s": max(0, int(float(v.get("change_until", 0)) - now))}
+                            "change_s": max(0, int(float(v.get("change_until", 0)) - now)),
+                            "session": bool(v.get("session"))}
                         for k, v in _read(WINDOWS, {}).items() if _live(v, now)}}
 
 
@@ -610,13 +633,17 @@ def _new_approval(name: str, args: dict, who: str, fresh: bool, lost: bool = Fal
     guard.APPROVAL_DIR.mkdir(parents=True, exist_ok=True)
     aid = secrets.token_urlsafe(18)
     summary = guard._describe(name, args)
-    mins = 0 if (fresh or lost or test) else window_minutes()
-    if mins:
+    session = trusted(who) and not (lost or test)
+    mins = app_session_minutes() if session else 0 if (fresh or lost or test) else window_minutes()
+    if session:
+        summary += (f" (approving also lets {who} use every ROSE tool for {mins} minutes without asking again, "
+                    f"until {idle_minutes()} idle minutes)")
+    elif mins:
         summary += (f" (approving also lets {who} read with ROSE for {mins} minutes and make changes for "
                     f"{change_window_minutes()} minutes, until your phone locks or {idle_minutes()} idle minutes)")
     rec = {"id": aid, "tool": name, "args": args, "caller": who, "created": time.time(), "status": "pending",
            "summary": summary, "grant_minutes": 0, "mode": "fingerprint", "fresh": bool(fresh),
-           "window_minutes": mins, "lost": bool(lost), "test": bool(test),
+           "window_minutes": mins, "session": session, "lost": bool(lost), "test": bool(test),
            "challenge": webauthn.b64u(secrets.token_bytes(32))}
     guard._save(rec)
     _event("approval_requested", name, who, lost=lost, fresh=fresh)
@@ -669,8 +696,11 @@ def gate(name: str, bound: dict, who: str, fresh: bool = False, read_only: bool 
     state = lock_state()
     fresh = fresh or name in fresh_tools()
     if trusted(who) and fresh:
-        # The Rose apps skip the fingerprint for everyday tools only. Calls, messages, camera, mic, code-running,
-        # file-changing and confirm=true actions still need one, so a leaked app token can't do them alone.
+        # The Rose apps: an open app session (one fingerprint, up to an hour, idle timeout) covers fresh calls too.
+        # Without one, calls, messages, camera, mic, code-running and confirm=true actions need the fingerprint.
+        if state == "unlocked" and use_window(who, read_only, fresh=True):
+            _event("allowed_session", name, who)
+            return None
         _event("trusted_needs_fresh", name, who)
         return _new_approval(name, bound, who, fresh=True)
     # Trusted apps follow the same windows as everyone else by default: one fingerprint, then reads for
@@ -797,7 +827,7 @@ def _approved(aid: str, key_name: str, how: str) -> dict:
     """A fingerprint check passed: claim the approval, open the window, run the call once."""
     rec = _claim(aid)
     _event("fingerprint_ok", rec["tool"], rec["caller"], passkey=key_name, how=how)
-    if rec.get("window_minutes") and not rec.get("fresh") and not rec.get("test"):
+    if rec.get("window_minutes") and (not rec.get("fresh") or rec.get("session")) and not rec.get("test"):
         open_window(rec["caller"], aid)
     return _execute(rec, how)
 
@@ -1509,9 +1539,14 @@ def cli(argv: list[str]) -> int:  # noqa: C901 (one branch per subcommand)
         print(f"Phone (last seen): {st['phone']}    Lost-phone mode: {'ON' if st['lost_mode'] else 'off'}")
         print(f"Window after a fingerprint: {st['window_minutes']} min for reads, "
               f"{st['change_window_minutes']} min for changes, ends after {st['idle_minutes']} min idle")
+        print(f"Rose app session after a fingerprint: every tool for {st['app_session_minutes']} min, "
+              f"ends after {st['idle_minutes']} min idle")
         print(f"No fingerprint needed (trusted): {', '.join(st['trusted']) or 'none'}")
         for who, left in st["windows"].items():
-            print(f"  open window: {who} (reads {left['read_s']} s, changes {left['change_s']} s left)")
+            if left.get("session"):
+                print(f"  open app session: {who} ({left['read_s']} s left)")
+            else:
+                print(f"  open window: {who} (reads {left['read_s']} s, changes {left['change_s']} s left)")
     elif cmd == "test":
         if not list_passkeys() and not has_app_key():
             print("Register a passkey first: rose fingerprint register")

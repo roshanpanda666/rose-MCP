@@ -8,7 +8,7 @@ const SHOW_LAST = 80;
 const SUGGEST = ["What's on my screen?", "Give me my standup", "What did I work on today?", "Play some music", "Open the rose project"];
 
 let busy = false, settings = {}, cur = null, tools = new Map(), lastSent = "", lastSig = "", ctxStatus = "", toolNow = "";
-let pttState = null;
+let pttState = null, autoApprove = false;
 
 const hhmm = () => new Date().toTimeString().slice(0, 5);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
@@ -123,20 +123,38 @@ function finishTool(card, ev) {
 function pendingCard(ev) {
   clearEmpty();
   const card = el("div", "tool pending"), row = el("div", "tool-row");
-  row.append(el("span", "t-ic", "?"), el("span", "t-name", ev.name), el("span", "t-sum", "waiting for your OK"));
+  row.append(el("span", "t-ic", ev.auto ? "⚡" : "?"), el("span", "t-name", ev.name),
+             el("span", "t-sum", ev.auto ? "auto-approved" : "waiting for your OK"));
   card.append(row, el("div", "pend-why", ev.reason || "Rose wants to run this."));
   if (ev.args) card.append(el("pre", "pend-args", shortArgs(ev.args) || ev.args));
+  if (ev.auto) { log.append(card); stick(true); return; }  // the main process approves it when the turn ends
   const btns = el("div", "pend-btns"), yes = el("button", "btn primary", "Approve"), no = el("button", "btn ghost", "Deny");
+  const all = el("button", "btn auto", "⚡ Auto-approve this chat");
+  all.title = "Approve this, and everything Rose asks for in this chat, until you turn it off or start a new chat";
   const decide = async (ok) => {
-    yes.disabled = no.disabled = true;
+    yes.disabled = no.disabled = all.disabled = true;
     card.querySelector(".t-sum").textContent = ok ? "approved" : "denied";
     const r = await window.rose.approve(ev.id, ok);
     if (r && r.ok === false && r.error) addRose(r.error, { err: true });
   };
   yes.addEventListener("click", () => decide(true)); no.addEventListener("click", () => decide(false));
-  btns.append(yes, no); card.append(btns);
+  all.addEventListener("click", async () => { await window.rose.setAuto(true); decide(true); });
+  btns.append(yes, all, no); card.append(btns);
   log.append(card); stick(true);
 }
+
+function showAuto(on) {
+  const was = autoApprove;
+  autoApprove = !!on;
+  $("autoBtn").setAttribute("aria-pressed", String(autoApprove));
+  $("autoBtn").title = autoApprove ? "Auto-approve ON for this chat: click to turn off"
+    : "Auto-approve off: Rose asks before risky actions. Click to approve everything in this chat";
+  $("autoBar").hidden = !autoApprove;
+  if (was !== autoApprove && log.querySelector(".msg, .tool")) addNote(autoApprove ? "Auto-approve on for this chat." : "Auto-approve off.", "sep");
+}
+window.rose.onAuto(({ on }) => showAuto(on));
+$("autoBtn").addEventListener("click", () => window.rose.setAuto(!autoApprove));
+$("autoOff").addEventListener("click", () => window.rose.setAuto(false));
 
 function view(src) {
   const v = el("div", "viewer"), im = el("img"); im.src = src; v.append(im);
@@ -175,7 +193,11 @@ async function loadHistory(force = false) {
     else if (it.type === "assistant") addRose(it.text);
     else if (it.type === "tool") { const c = toolCard({ name: it.name, args: it.args }); finishTool(c, { ...it, approval_url: it.ok == null ? it.approval_url : null }); }
   }
-  if (d.pending_call) pendingCard({ id: d.pending_call.id, name: d.pending_call.name, args: d.pending_call.args, reason: "Still waiting for your OK." });
+  if (d.pending_call) {
+    const pc = d.pending_call;
+    pendingCard({ id: pc.id, name: pc.name, args: pc.args, reason: "Still waiting for your OK.", auto: autoApprove });
+    if (autoApprove) window.rose.approve(pc.id, true);
+  }
   stick(true);
 }
 
@@ -382,5 +404,6 @@ headerAvatar();
 emptyState();
 applyTheme();
 loadHistory(true);
+window.rose.autoState().then((on) => showAuto(on));
 setInterval(() => { if (document.visibilityState === "visible") loadHistory(); }, 15000);  // the phone may have added to the thread
 setInterval(applyTheme, 60000);

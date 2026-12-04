@@ -20,6 +20,7 @@
     </div>
     <div class="tools">
       <button class="ib" id="speakBtn" title="Speak replies" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="on" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="off" d="M16 9l5 6M21 9l-5 6"/></svg></button>
+      <button class="ib" id="autoBtn" title="Auto-approve off: Rose asks before risky actions" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"/></svg></button>
       <button class="ib" id="caveBtn" title="Caveman mode: short replies" aria-pressed="true"><span class="ib-txt">Aa</span></button>
       <button class="ib" id="newBtn" title="New conversation (Ctrl+N)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
       <button class="ib" id="sizeBtn" title="Bigger / smaller"><svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg></button>
@@ -28,6 +29,7 @@
     </div>
   </header>
 
+  <div class="auto-bar" id="autoBar" hidden>⚡ Auto-approve is on for this chat: Rose runs actions without asking. <button class="link" id="autoOff">Turn off</button></div>
   <main class="log" id="log" aria-live="polite"></main>
   <button class="jump" id="jumpBtn" hidden title="Latest">↓</button>
 

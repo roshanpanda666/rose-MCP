@@ -158,6 +158,18 @@ def test_ptt_toggle_cancels(monkeypatch):
     assert states == ["listening", "cancelled"]
 
 
+def test_double_clap_opens_her_without_listening(monkeypatch):
+    monkeypatch.setattr(companion, "_save_state", lambda **kw: None)
+    h = _host()
+    h.hidden = True
+    started = []
+    monkeypatch.setattr(h, "_ptt_run", lambda stop, gen: started.append(gen))
+    h.clapped()
+    assert h.ptt is None and not started and not h.hidden
+    evs = [m["ev"] for m in h.proc.sent()]
+    assert "show" in evs and "summon" in evs and "ptt" not in evs
+
+
 def test_classic_switch_restarts_tk(monkeypatch):
     saved = {}
     monkeypatch.setattr(companion, "_save_state", lambda **kw: saved.update(kw))

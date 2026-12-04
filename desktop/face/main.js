@@ -46,6 +46,11 @@ let settings = { speak: false, mute: false, caveman: true, wake: false, wake_ava
 let saved = {};                           // companion.json values the host gave us (positions, chat size)
 let convId = null, fresh = false;         // the conversation this chat continues (null = the shared thread)
 let turn = null;                          // { ctrl } while Rose answers
+// Auto-approve for one chat: the chat's ⚡ button (or "Approve all in this chat" on a waiting card) turns it on
+// for the conversation on screen only. Rose's calls that wait for an OK are then approved as soon as the turn
+// ends. A new chat, or the chat switching to another conversation, turns it off. Only the user's click sets it.
+const AUTO_NEXT = "\u0000next";              // turned on before the new chat has an id: claim the next one
+let autoFor = null, autoCall = null;       // the conversation auto-approved; the waiting call to approve
 let faceTalking = false;                   // her voice is playing (the face reports it on change only)
 let chatSize = "normal";
 const lastHost = {};
@@ -63,6 +68,7 @@ function fromHost(msg) {
   if (ev === "quit") { app.exit(0); return; }
   if (ev === "background") { goBackground(); return; }   // closed: hide, keep listening
   if (ev === "show") { comeBack(); return; }             // "Hey Rose", the hotkey or `rose face` again
+  if (ev === "summon") { showChat(false); jump(); return; }   // double clap: open the chat, don't listen
   if (ev === "init") {
     saved = msg.state || {};
     Object.assign(settings, { speak: !!msg.speak, mute: !!msg.mute, caveman: !!msg.caveman, wake: !!msg.wake, wake_available: !!msg.wake_available,
@@ -134,9 +140,31 @@ async function api(p, opts = {}) {
 function chatEvent(ev) {
   if (ev.type === "start" && ev.conversation_id) {
     convId = ev.conversation_id;
+    if (autoFor === AUTO_NEXT) autoFor = convId;
     if (fresh) { fresh = false; toHost("save", { values: { fresh: false } }); }
+    sendAuto();
   }
+  if (ev.type === "tool_pending" && autoOn() && ev.id != null) { autoCall = String(ev.id); ev = { ...ev, auto: true }; }
   broadcast("chat-ev", ev);
+}
+
+const autoOn = () => !!autoFor && autoFor === convId;
+function sendAuto() { broadcast("auto", { on: autoOn() || (autoFor === AUTO_NEXT && !convId) }); }
+function setAuto(on) {
+  autoFor = on ? (convId || AUTO_NEXT) : null;
+  if (!on) autoCall = null;
+  sendAuto();
+  return autoOn() || autoFor === AUTO_NEXT;
+}
+/** After a turn: approve the call it left waiting, if this chat is auto-approved (a new turn, so after this one). */
+function runAutoApprove() {
+  const id = autoCall;
+  autoCall = null;
+  if (id == null || !autoOn()) return;
+  setTimeout(() => {
+    if (!autoOn()) return;
+    streamTurn("/api/approve", { conversation_id: convId, call_id: id, approve: true });
+  }, 0);
 }
 
 async function httpError(res) {
@@ -206,6 +234,7 @@ let turnIdle = [];   // resolvers waiting for the current turn to end
 function endTurn() {
   turn = null;
   for (const r of turnIdle.splice(0)) r();
+  runAutoApprove();
 }
 const whenIdle = () => (turn ? new Promise((r) => turnIdle.push(r)) : Promise.resolve());
 
@@ -652,6 +681,8 @@ ipcMain.handle("face:tts", async (_e, text) => {
 // ---------------- IPC: chat ----------------
 function newChat() {
   convId = null; fresh = true;
+  autoFor = null; autoCall = null;
+  sendAuto();
   toHost("save", { values: { fresh: true, conversation_id: null } });
   broadcast("new-chat");
   showChat(true);
@@ -672,6 +703,8 @@ ipcMain.handle("chat:approve", (_e, callId, approve) => {
 });
 
 ipcMain.handle("chat:stop", () => { turn?.ctrl.abort(); return true; });
+ipcMain.handle("chat:auto", (_e, on) => setAuto(!!on));
+ipcMain.handle("chat:auto-state", () => autoOn() || (autoFor === AUTO_NEXT && !convId));
 
 /** The conversation this chat shows: ours, else the shared thread (whatever the phone used last). */
 ipcMain.handle("chat:history", async () => {
@@ -684,7 +717,7 @@ ipcMain.handle("chat:history", async () => {
   }
   if (!id) return { ok: true, data: { id: null, items: [] } };
   const c = await api(`/api/conversations/${encodeURIComponent(id)}`);
-  if (c.ok) convId = id;
+  if (c.ok && convId !== id) { convId = id; sendAuto(); }
   return c;
 });
 

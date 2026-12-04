@@ -25,7 +25,8 @@ from rose.common import ToolError
 FULL = "full"
 
 CORE = [
-    "check_approval", "undo_last", "undo_history", "memory_save", "memory_search", "memory_list", "memory_forget",
+    "check_approval", "undo_last", "undo_history", "memory_save", "memory_search", "memory_list", "memory_forget", "memory_write", "memory_link",
+    "memory_recall", "memory_graph",
     "send_notification", "system_status", "list_allowed_dirs", "list_dir", "read_file", "search_files",
     "clipboard_read", "clipboard_write", "clipboard_history", "bridge_read", "bridge_post", "today_overview",
     "failure_report", "watch_status", "observation_stats",

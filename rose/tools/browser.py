@@ -29,6 +29,13 @@ MAIN_PROFILES = [
 ]
 _ids = count(1)
 
+# browser_auto_grant_permissions: the site permissions ROSE's browser then allows by default, as
+# Chromium content-setting names (1 = allow). The backup file keeps the profile's earlier values, so
+# turning the setting off restores them exactly.
+AUTO_GRANT = ("geolocation", "notifications", "media_stream_mic", "media_stream_camera", "clipboard",
+              "midi_sysex", "sensors", "automatic_downloads", "idle_detection", "window_placement", "local_fonts")
+AUTO_GRANT_BACKUP = "rose-auto-grant.json"
+
 # Fixed page scripts. Inputs are injected with json.dumps, so they're always JS string literals.
 FIND = """
 (() => {
@@ -106,6 +113,48 @@ def _binary() -> str:
     raise ToolError("No Chromium-based browser found (Brave, Chrome or Chromium).")
 
 
+def _auto_grant_wanted() -> bool:
+    return bool(load_config().get("browser_auto_grant_permissions", False))
+
+
+def _auto_grant_applied() -> bool:
+    return (PROFILE / AUTO_GRANT_BACKUP).is_file()
+
+
+def _apply_auto_grant(enabled: bool) -> None:
+    """Write the auto-grant defaults into ROSE's browser profile, or restore the earlier ones.
+
+    Only while the browser is closed: Chromium rewrites Preferences when it exits."""
+    if enabled == _auto_grant_applied():
+        return
+    prefs_file = PROFILE / "Default" / "Preferences"
+    backup = PROFILE / AUTO_GRANT_BACKUP
+    try:
+        prefs = json.loads(prefs_file.read_text(encoding="utf-8")) if prefs_file.is_file() else {}
+    except (OSError, ValueError) as e:
+        raise ToolError(f"Couldn't read ROSE's browser settings ({prefs_file}): {e}") from e
+    values = prefs.setdefault("profile", {}).setdefault("default_content_setting_values", {})
+    if enabled:
+        backup.write_text(json.dumps({k: values.get(k) for k in AUTO_GRANT}), encoding="utf-8")
+        values.update(dict.fromkeys(AUTO_GRANT, 1))
+    else:
+        try:
+            old = json.loads(backup.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        for k in AUTO_GRANT:
+            if old.get(k) is None:
+                values.pop(k, None)
+            else:
+                values[k] = old[k]
+    prefs_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = prefs_file.with_suffix(".rose-tmp")
+    tmp.write_text(json.dumps(prefs), encoding="utf-8")
+    tmp.replace(prefs_file)
+    if not enabled:
+        backup.unlink(missing_ok=True)
+
+
 def _check_url(url: str) -> str:
     u = urlparse(url if "://" in url else "https://" + url)
     if u.scheme not in ("http", "https") or not u.netloc:
@@ -120,14 +169,20 @@ def browser_start(url: str = "") -> str:
             return browser_open(url)
         return "ROSE's browser is already running."
     PROFILE.mkdir(parents=True, exist_ok=True)
+    auto_grant = _auto_grant_wanted()
+    _apply_auto_grant(auto_grant)
     cmd = [_binary(), f"--remote-debugging-port={_port()}", "--remote-debugging-address=127.0.0.1",
            f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check", "--class=ROSE-Browser"]
+    if auto_grant:
+        cmd.append("--use-fake-ui-for-media-stream")  # accept mic/camera prompts without showing them
     if url:
         cmd.append(_check_url(url))
     launch_detached(cmd, name="rose-browser")
     for _ in range(40):
         if _running():
-            return "Started ROSE's browser" + (f" on {url}" if url else "") + "."
+            return ("Started ROSE's browser" + (f" on {url}" if url else "") + "."
+                    + (" Auto-approve is ON: sites get location, notifications, mic and camera without asking."
+                       if auto_grant else ""))
         time.sleep(0.25)
     raise ToolError("The browser didn't open its DevTools port. Is another instance using the ROSE profile?")
 
@@ -274,9 +329,16 @@ def browser_close_tab(tab: str) -> str:
 
 def browser_status() -> dict:
     """Whether ROSE's browser is running, and its tabs."""
+    wanted = _auto_grant_wanted()
     if not _running():
-        return {"running": False, "how": "browser_start opens it (separate profile; log in there once)."}
-    return {"running": True, "profile": str(PROFILE), "tabs": browser_tabs()}
+        return {"running": False, "auto_grant_permissions": wanted,
+                "how": "browser_start opens it (separate profile; log in there once)."}
+    out = {"running": True, "profile": str(PROFILE), "auto_grant_permissions": _auto_grant_applied(),
+           "tabs": browser_tabs()}
+    if wanted != _auto_grant_applied():
+        out["note"] = ("browser_auto_grant_permissions changed in ROSE's config: close ROSE's browser and start it "
+                       "again to apply it.")
+    return out
 
 
 def _bookmarks_file() -> Path:

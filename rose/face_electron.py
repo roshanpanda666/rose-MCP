@@ -324,7 +324,7 @@ class Host:
             self.wake_voice = self._voice_begin("wake")
 
         self.wake = wake.WakeListener(
-            on_clap=lambda: self.hotkey_pressed(),  # a double clap = the talk hotkey
+            on_clap=self.clapped,  # a double clap opens her; the talk hotkey starts listening
             clap_on=lambda: self.ears[1], wake_on=lambda: self.ears[0],
             on_wake=woken,
             on_command=lambda wav: self._voice_end(self.wake_voice),
@@ -434,6 +434,14 @@ class Host:
         if comp._state().get("hotkey_warned") != msg:
             comp._save_state(hotkey_warned=msg)
             threading.Thread(target=comp._notify, args=("Rose hotkey", msg), daemon=True).start()
+
+    def clapped(self) -> None:
+        """A double clap: show her and open the chat, but don't listen. The talk hotkey (Super+R) starts
+        listening."""
+        if self.ptt:  # already listening: a clap leaves the recording alone
+            return
+        self.show()
+        self.send("summon")
 
     def hotkey_pressed(self, open_chat: bool = True) -> None:
         if self.ptt:  # again: cancel

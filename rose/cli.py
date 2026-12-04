@@ -374,6 +374,19 @@ def cmd_lockdown(args) -> int:
     return 0
 
 
+def cmd_mind(args) -> int:
+    """Rose's linked memory vault: rebuild (seed from the call log) or stats."""
+    import json as _json
+
+    from rose import mind
+    if args.action == "rebuild":
+        print(_json.dumps(mind.rebuild(days=args.days), indent=2))
+    else:
+        g = mind.graph(limit=10)
+        print(_json.dumps({"vault": g["vault"], "layers": g["layers"]}, indent=2))
+    return 0
+
+
 def cmd_memory(args) -> int:
     """Core memories (put into ROSE's instructions for every chat) can only be set here, on the laptop."""
     from rose.tools import memory
@@ -507,6 +520,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("cleanup", help="delete old screenshots/logs now (see retention in config)")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=cmd_cleanup)
+    p = sub.add_parser("mind", help="Rose's linked memory vault (Obsidian): stats | rebuild (seed from the call log)")
+    p.add_argument("action", nargs="?", choices=["stats", "rebuild"], default="stats")
+    p.add_argument("--days", type=int, default=14)
+    p.set_defaults(fn=cmd_mind)
     p = sub.add_parser("selftest", help="test every tool through the running server")
     p.add_argument("--full", action="store_true", help="also GUI, webcam, speech, browser tab, a Forge job")
     p.add_argument("--phone", action="store_true", help="also read-only checks on the linked phone")

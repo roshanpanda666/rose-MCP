@@ -230,6 +230,11 @@ def run(full: bool = False, port: int | None = None, phone: bool = False) -> int
         await ok("memory_search", {"query": "ROSE selftest memory"}, lambda r: "selftest" in txt(r))
         if mid:
             await ok("memory_forget", {"memory_id": mid, "confirm": True})
+        await ok("memory_write", {"text": "memory_recall then memory_graph", "layer": "procedural",
+                                   "title": "ROSE selftest recipe", "links": "selftest"})
+        await ok("memory_link", {"a": "ROSE selftest recipe", "b": "selftest", "why": "selftest"})
+        await ok("memory_recall", {"query": "ROSE selftest recipe"}, lambda r: "selftest" in txt(r).lower())
+        await ok("memory_graph", {"limit": 20}, lambda r: "nodes" in txt(r))
         # files: create, edit, copy, zip, unzip, trash, then undo the trash
         (ws / "f.txt").write_text("one")
         await ok("create_folder", {"path": f"{WS_REL}/dir"}, lambda r: (ws / "dir").is_dir())
@@ -450,7 +455,8 @@ stop_process list_commands run_command bridge_read forge_send forge_jobs push_st
 rose_maintenance ui_list browser_status undo_history undo_last list_routines list_triggers observation_stats
 browser_bookmarks workspace recording_status recording_list mic_sources list_projects activity_today standup
 clipboard_history today_overview failure_report claude_job_status memory_list memory_save memory_search
-memory_forget sort_downloads screen_frame freellm_info docker package_updates phone_devices screen_ocr
+memory_forget memory_write memory_link memory_recall memory_graph
+sort_downloads screen_frame freellm_info docker package_updates phone_devices screen_ocr
 find_on_screen explain_error git_status git_diff_summary git_log_today project_tasks git_branch project_logs
 create_folder edit_file copy_file zip_files unzip_file trash_file agent_browser_status"""
 _FULL = """open_app focus_window close_window open_url open_path mouse_click scroll type_text press_keys webcam_capture

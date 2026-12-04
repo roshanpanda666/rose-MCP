@@ -59,7 +59,7 @@ UNTRUSTED_TOOLS = {
     "agent_browser_read", "agent_browser_wait",
     "schedule_list", "watch_status", "freellm_ask", "freellm_web_search", "screen_frame", "phone_screenshot",
     "workspace", "webcam_live_frame", "motion_events",
-    "memory_search", "memory_list", "git_status", "git_diff_summary", "git_log_today", "project_logs",
+    "memory_search", "memory_list", "memory_recall", "memory_graph", "git_status", "git_diff_summary", "git_log_today", "project_logs",
     "explain_error", "claude_job_status", "activity_today", "standup", "list_projects",
     "phone_contacts", "phone_ui_list", "phone_notifications", "phone_status",
     "today_overview", "failure_report",

@@ -716,7 +716,7 @@ def test_trusted_reads_free_when_turned_off(fpmode, settings):
     assert guard.guarded("system_status", lambda: ["w"], read_only=True)() == ["w"]
 
 
-def test_trusted_app_changes_need_change_window(fpmode, settings):
+def test_trusted_app_changes_need_fingerprint_then_app_session(fpmode, settings):
     settings(fingerprint_window_minutes=60, fingerprint_change_window_minutes=3,
              fingerprint_trusted_reads_need_window=False)
     fpmode["who"]["c"] = "Phone app"
@@ -726,9 +726,9 @@ def test_trusted_app_changes_need_change_window(fpmode, settings):
     parked = change()
     assert parked["status"] == "approval_required"
     assert _approve(fpmode["authn"], parked["approval_id"])["status"] == "done"
-    assert change() == "focused"  # inside the change window
-    _age_window("Phone app", change_until=4 * 60)
-    assert change()["status"] == "approval_required"
+    assert change() == "focused"
+    _age_window("Phone app", change_until=4 * 60)  # the short change window no longer applies to the apps
+    assert change() == "focused"
     assert read() == ["w"]
 
 
@@ -737,3 +737,73 @@ def test_trusted_app_old_behaviour_when_turned_off(fpmode, settings):
     fpmode["who"]["c"] = "Phone app"
     change = guard.guarded("focus_window", lambda: "focused", read_only=False)
     assert change() == "focused"
+
+
+# ---------------- the Rose app session (one fingerprint, up to an hour) ----------------
+
+def test_app_session_one_fingerprint_covers_every_tool(fpmode, settings):
+    settings(fingerprint_app_session_minutes=60, fingerprint_idle_minutes=10)
+    fpmode["who"]["c"] = "Phone app"
+    read = guard.guarded("system_status", lambda: ["w"], read_only=True)
+    change = guard.guarded("focus_window", lambda: "focused", read_only=False)
+    call = guard.guarded("phone_call", lambda: "called", read_only=False)
+    cam = guard.guarded("webcam_capture", lambda: "photo", read_only=False)
+    first = read()
+    assert first["status"] == "approval_required" and "60 minutes" in first["action"]
+    assert _approve(fpmode["authn"], first["approval_id"])["status"] == "done"
+    assert read() == ["w"] and change() == "focused" and call() == "called" and cam()["content"] == "photo"
+    _age_window("Phone app", change_until=50 * 60, until=50 * 60)  # 50 min in, still covered
+    assert call() == "called"
+    _age_window("Phone app", change_until=11 * 60, until=11 * 60)  # past the hour: asks again
+    assert read()["status"] == "approval_required"
+
+
+def test_app_session_opened_by_a_fresh_call(fpmode, settings):
+    fpmode["who"]["c"] = "Phone app"
+    call = guard.guarded("phone_call", lambda: "called", read_only=False)
+    parked = call()
+    assert parked["status"] == "approval_required"
+    assert _approve(fpmode["authn"], parked["approval_id"])["status"] == "done"
+    assert call() == "called"
+    assert guard.guarded("read_file", lambda path="x": "text", read_only=True)()["content"] == "text"
+
+
+def test_app_session_ends_after_idle(fpmode, settings):
+    settings(fingerprint_app_session_minutes=60, fingerprint_idle_minutes=10)
+    fpmode["who"]["c"] = "Phone app"
+    read = guard.guarded("system_status", lambda: ["w"], read_only=True)
+    _approve(fpmode["authn"], read()["approval_id"])
+    _age_window("Phone app", last_used=9 * 60)
+    assert read() == ["w"]  # resets the idle timer
+    _age_window("Phone app", last_used=11 * 60)
+    assert not fp.window_active("Phone app")
+    assert guard.guarded("phone_call", lambda: "called", read_only=False)()["status"] == "approval_required"
+
+
+def test_app_session_survives_phone_lock_but_locked_calls_refused(fpmode, settings, phone):
+    fpmode["who"]["c"] = "Phone app"
+    read = guard.guarded("system_status", lambda: ["w"], read_only=True)
+    _approve(fpmode["authn"], read()["approval_id"])
+    phone("locked")
+    with pytest.raises(ToolError, match="locked"):
+        read()
+    phone("unlocked")
+    assert read() == ["w"]  # no second fingerprint after unlocking
+
+
+def test_app_session_ended_by_lost_mode_and_lockdown(fpmode, settings):
+    fpmode["who"]["c"] = "Phone app"
+    read = guard.guarded("system_status", lambda: ["w"], read_only=True)
+    _approve(fpmode["authn"], read()["approval_id"])
+    fp.end_windows("lost-phone mode on")
+    assert not fp.window_active("Phone app")
+
+
+def test_other_clients_never_get_an_app_session(fpmode, settings):
+    settings(fingerprint_window_minutes=60, fingerprint_change_window_minutes=60)
+    read = guard.guarded("system_status", lambda: ["w"], read_only=True)
+    _approve(fpmode["authn"], read()["approval_id"])
+    assert read() == ["w"]
+    assert guard.guarded("phone_call", lambda: "called", read_only=False)()["status"] == "approval_required"
+    phone_state = fp._read(fp.WINDOWS, {})["Claude (test)"]
+    assert not phone_state.get("session")
