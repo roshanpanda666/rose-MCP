@@ -421,6 +421,23 @@ def memory_forget(id: int) -> str:
     return memory.memory_forget(int(id), confirm=True)
 
 
+def mind_graph(limit: int = 400) -> dict:
+    """Rose's linked memory layers (rose/mind.py) for the Activity page's map."""
+    from rose import mind
+    return mind.graph(limit=max(20, min(int(limit), 800)))
+
+
+def mind_live(since: float = 0) -> dict:
+    """Memories lit up lately (recalled before a reply, or touched by an action)."""
+    from rose import mind
+    return mind.live(float(since or 0))
+
+
+def mind_note(id: str) -> dict:
+    from rose import mind
+    return mind.note(str(id))
+
+
 # ---------------- phone ----------------
 
 def phone_devices() -> dict:

@@ -270,3 +270,32 @@ input.hue.auto { opacity: .35; }
 .today-list li.past { opacity: .5; }
 .today-list li.now { font-weight: 600; }
 .today-list li.unread > span:nth-child(2) { font-weight: 600; }
+
+/* Rose's mind (Activity page) */
+.mind-card { margin-bottom: var(--gap); }
+.mind-live { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+.mind-live i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); animation: mindpulse 1.6s ease-in-out infinite; }
+@keyframes mindpulse { 50% { opacity: .25; } }
+.mind-layers { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+.mind-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--panel-2); color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
+.mind-chip i { width: 9px; height: 9px; border-radius: 50%; }
+.mind-chip.off { opacity: .45; } .mind-chip.off i { background: transparent !important; outline: 1px solid var(--muted); }
+.mind-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; height: 560px; }
+.mind-stage { position: relative; min-height: 0; border-radius: 10px; overflow: hidden;
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--panel-2) 70%, transparent), var(--bg)); border: 1px solid var(--line); }
+.mind-stage canvas { display: block; cursor: grab; }
+.mind-empty { position: absolute; inset: 45% 20px auto; text-align: center; }
+.mind-side { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.mind-side h3 { margin: 6px 0 0; text-transform: uppercase; letter-spacing: .5px; }
+.mind-detail { border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: var(--panel-2); }
+.mind-detail-h { display: flex; align-items: center; gap: 8px; } .mind-detail-h b { flex: 1; overflow-wrap: anywhere; }
+.mind-tags, .mind-ev-tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
+.mind-tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--fg); font: inherit; font-size: 11.5px; cursor: pointer; }
+.mind-text { white-space: pre-wrap; font: 12px/1.45 ui-monospace, monospace; color: var(--muted); margin: 0; max-height: 220px; overflow: auto; }
+.mind-feed li { border-left: 3px solid var(--line); padding: 4px 0 4px 8px; margin: 0 0 6px; font-size: 12.5px; }
+.mind-feed li.recall { border-left-color: var(--accent); } .mind-feed li.action { border-left-color: #4cc9a0; }
+.mind-ev-t { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+.mind-ev-q { color: var(--muted); font-style: italic; margin-top: 2px; }
+@media (max-width: 1000px) { .mind-body { grid-template-columns: 1fr; height: auto; } .mind-stage { height: 460px; } .mind-side { max-height: 320px; } }

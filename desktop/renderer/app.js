@@ -879,7 +879,11 @@ async function loadMemory() {
       } }, "Forget"))) : [el("li", { class: "muted" }, "No memories.")]));
   } catch (e) { $("memList").replaceChildren(el("li", { class: "muted" }, e.message)); }
 }
-loaders.activity = loadActivity;
+loaders.activity = () => {
+  window.roseMind.mount((method, params) => api(method, params, { quiet: true, timeout: 20000 }));
+  window.roseMind.show();
+  loadActivity();
+};
 $("actDate").onchange = loadActivity;
 let memT = null;
 $("memQ").oninput = () => { clearTimeout(memT); memT = setTimeout(loadMemory, 250); };

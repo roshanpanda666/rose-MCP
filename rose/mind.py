@@ -98,8 +98,9 @@ def _load() -> dict:
         g = json.loads((vault() / ".mind" / "graph.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         g = {}
-    for k in ("nodes", "edges", "sessions", "grams", "recent"):
+    for k in ("nodes", "edges", "sessions", "grams", "recent", "active"):
         g.setdefault(k, {})
+    g.setdefault("events", [])
     g.setdefault("pruned", 0)
     return g
 
@@ -153,6 +154,21 @@ def _touch(g: dict, nid: str, now: float, tool: str = "") -> None:
     if tool:
         acts = n.setdefault("acts", {})
         acts[tool] = acts.get(tool, 0) + 1
+
+
+ACTIVE_FOR = 120   # seconds a memory stays "lit" after it was used
+MAX_EVENTS = 40
+
+
+def _activate(g: dict, ids: list[str], now: float, why: str, what: str) -> None:
+    """Remember which memories just fired (a recall before a reply, or an action), for the live map."""
+    ids = [i for i in dict.fromkeys(ids) if i in g["nodes"]]
+    if not ids:
+        return
+    for i in ids:
+        g["active"][i] = [now, why]
+    g["active"] = {k: v for k, v in g["active"].items() if now - v[0] < ACTIVE_FOR * 5}
+    g["events"] = (g["events"] + [{"ts": now, "why": why, "what": _clean(what, 80), "ids": ids[:30]}])[-MAX_EVENTS:]
 
 
 def _ekey(a: str, b: str) -> str:
@@ -387,6 +403,8 @@ def ingest(entries: list[dict]) -> int:
                 for b in ents[i + 1:]:
                     _reinforce(g, a, b, now)
             touched.update(ents)
+            if time.time() - now < ACTIVE_FOR:  # live calls only, not a rebuild from old logs
+                _activate(g, [ep, *ents], now, "action", tool)
             # working memory: this client's session
             client = _clean(entry.get("caller") or "?", 40) or "?"
             s = g["sessions"].get(client)
@@ -400,7 +418,9 @@ def ingest(entries: list[dict]) -> int:
             if ok and not _read_only.get(tool, False):
                 seq = [st for st in s.get("seq", []) if now - st[1] <= STEP_GAP * RECIPE_MAX]
                 if not seq or now - seq[-1][1] <= STEP_GAP:
-                    seq.append([tool, now, {k: _clean(v, 40) for k, v in (entry.get("args") or {}).items()}])
+                    # recipe steps keep what was acted on, never a past approval (confirm) or defaults
+                    seq.append([tool, now, {k: _clean(v, 40) for k, v in (entry.get("args") or {}).items()
+                                            if k not in ("confirm", "pick", "terminal") and v not in ("", "None", "False", "0")}])
                 else:
                     seq = [[tool, now, {}]]
                 s["seq"] = seq[-RECIPE_MAX:]
@@ -534,6 +554,7 @@ def recall(query: str = "", client: str = "", limit: int = 8) -> dict:
                 if o not in seeds:
                     around[o] = max(around.get(o, 0), w)
                 _reinforce(g, s, o, now, 0.25)  # used links get stronger
+        _activate(g, seeds + sorted(around, key=lambda o: -around[o])[:12], now, "recall", query or "(recent)")
         _save(g)
     ranked = seeds + [o for o, _ in sorted(around.items(), key=lambda x: -x[1])]
     pick = lambda kind: [nodes[x]["title"] for x in ranked if x in nodes and nodes[x]["type"] == kind][:limit]  # noqa: E731
@@ -577,6 +598,7 @@ def graph(layer: str = "", limit: int = 300) -> dict:
     nodes = {nid: n for nid, n in g["nodes"].items() if not layer or n["layer"] == layer}
     top = sorted(nodes, key=lambda nid: -(nodes[nid].get("uses", 0) * 0.5 ** ((now - nodes[nid].get("last", now)) / HALF_LIFE) + 0.01))
     keep = set(top[: max(10, min(limit, 600))])
+    keep |= {i for i, (t, _) in g["active"].items() if now - t < ACTIVE_FOR and i in nodes}
     out_nodes = [{"id": nid, "title": nodes[nid]["title"], "layer": nodes[nid]["layer"], "type": nodes[nid]["type"],
                   "uses": nodes[nid].get("uses", 0), "last": _when(nodes[nid].get("last", now))} for nid in keep]
     edges = []
@@ -594,7 +616,20 @@ def graph(layer: str = "", limit: int = 300) -> dict:
     edges.sort(key=lambda e: -e["w"])
     counts = {la: sum(1 for n in g["nodes"].values() if n["layer"] == la) for la in LAYERS}
     counts["working"] = sum(1 for s in g["sessions"].values() if now - s.get("last", 0) <= SESSION_GAP)
-    return {"vault": str(vault()), "layers": counts, "nodes": out_nodes, "edges": edges[: limit * 4]}
+    return {"vault": str(vault()), "layers": counts, "nodes": out_nodes, "edges": edges[: limit * 4],
+            **live(0, g)}
+
+
+def live(since: float = 0, g: dict | None = None) -> dict:
+    """What fired lately: lit memories ({id: [ts, why]}) and the events after `since` (newest last)."""
+    now = time.time()
+    if g is None:
+        with _locked():
+            g = _load()
+    active = {i: v for i, v in g["active"].items() if now - v[0] < ACTIVE_FOR}
+    events = [dict(e, titles=[g["nodes"][i]["title"] for i in e["ids"] if i in g["nodes"]][:12])
+              for e in g["events"] if e["ts"] > since]
+    return {"now": now, "active": active, "events": events[-20:]}
 
 
 def note(nid: str) -> dict:

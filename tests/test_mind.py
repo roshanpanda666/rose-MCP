@@ -82,3 +82,29 @@ def test_notes_section_survives_regeneration(vault):
 def test_note_rejects_escape(vault):
     with pytest.raises(ValueError):
         mind.note("../../etc/passwd")
+
+
+def test_recall_and_live_actions_light_up_memories(vault):
+    import time as _t
+    from datetime import datetime
+    mind.ingest([_e("open_project", "2026-12-04T09:00:00", name="rose-mcp")])  # old: not lit
+    assert mind.live()["active"] == {}
+    mind.ingest([_e("open_project", datetime.now().isoformat(timespec="seconds"), name="rose-mcp", file="x")])
+    lit = mind.live()["active"]
+    assert "semantic/projects/rose-MCP" in lit and lit["semantic/projects/rose-MCP"][1] == "action"
+    t0 = _t.time()
+    mind.recall("rose-MCP")
+    ev = mind.live(since=t0)["events"]
+    assert ev and ev[-1]["why"] == "recall" and "rose-MCP" in ev[-1]["titles"]
+    g = mind.graph()
+    assert "active" in g and "events" in g
+
+
+def test_recipe_steps_never_keep_confirm(vault):
+    seq = []
+    for day in ("03", "04"):
+        seq += [_e("open_project", f"2026-12-{day}T09:00:00", name="rose-mcp", confirm="True"),
+                _e("hand_to_claude", f"2026-12-{day}T09:01:00", task="fix", confirm="True")]
+    mind.ingest(seq)
+    text = "".join(p.read_text() for p in (vault / "procedural").glob("*.md"))
+    assert "hand_to_claude(task=fix)" in text and "confirm" not in text

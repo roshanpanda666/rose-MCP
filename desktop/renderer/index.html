@@ -427,6 +427,30 @@
 
       <!-- ACTIVITY -->
       <section data-section="activity" hidden>
+        <div class="card mind-card">
+          <div class="card-h"><h2>Rose's mind</h2><span class="muted small" id="mindInfo">loading…</span>
+            <span class="mind-live" title="Lights up as Rose recalls memories before a reply, or touches them while acting"><i></i>live</span>
+            <div class="grow"></div>
+            <input id="mindSearch" class="w12" placeholder="Find a memory…" title="Highlight; Enter jumps to the first match">
+            <button id="mindGroup" class="small-btn" aria-pressed="true" title="Keep each layer in its own region">Group layers</button>
+            <button id="mindFit" class="small-btn">Fit</button></div>
+          <div id="mindLayers" class="mind-layers"></div>
+          <div class="mind-body">
+            <div class="mind-stage"><canvas id="mindCanvas" aria-label="Rose's memory graph"></canvas>
+              <p id="mindEmpty" class="muted mind-empty" hidden>No memories yet. They grow by themselves every time you use Rose.</p></div>
+            <aside class="mind-side">
+              <div id="mindDetail" class="mind-detail" hidden>
+                <div class="mind-detail-h"><b id="mindDName"></b><button id="mindDetailClose" class="small-btn" title="Close">✕</button></div>
+                <div id="mindDMeta" class="muted small"></div>
+                <div id="mindDLinks" class="mind-tags"></div>
+                <pre id="mindDText" class="mind-text"></pre>
+              </div>
+              <h3 class="small muted">Activated</h3>
+              <p id="mindFeedEmpty" class="muted small">Nothing yet. When Rose recalls memories for a reply, or acts, they light up here and on the map.</p>
+              <ul id="mindFeed" class="plain mind-feed"></ul>
+            </aside>
+          </div>
+        </div>
         <div class="grid2">
           <div class="card">
             <div class="card-h"><h2>Today</h2><span class="muted small" id="actRange"></span>
@@ -645,6 +669,7 @@
   </form>
 </dialog>
 <div id="toasts"></div>
+<script src="mind.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
