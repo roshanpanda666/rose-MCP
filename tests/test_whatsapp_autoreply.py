@@ -299,3 +299,11 @@ def test_reply_goes_to_the_number_that_texted(env):
     assert W.inbox_contact("abhishek rao") == ("Abhishek Rao", "+919000000005")
     assert W.inbox_contact("Abhishek") == ("Abhishek Rao", "+919000000005")    # only one Abhishek texted
     assert W.inbox_contact("Ravi") is None and W.inbox_contact("+91 9000") is None
+
+
+def test_no_repeats_and_emoji_diet():
+    assert W._repeats("haha why, need a quick intro? 😅", ["haha why, need a quick intro? 😆"])
+    assert not W._repeats("it's basically physics of tiny particles", ["haha why, need a quick intro?"])
+    assert W._emoji_diet("nice 😂🔥 bro 👍", []) == "nice 😂🔥 bro"          # one emoji (cluster) only
+    assert W._emoji_diet("nice 😂", ["ok 👍", "sure"]) == "nice"             # had one recently: none now
+    assert W._emoji_diet("👍", ["ok 👍"]) == "👍"
