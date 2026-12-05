@@ -257,6 +257,12 @@ def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool =
     if not confirm:
         raise ToolError(f"This sends to {name} ({number}) on {app}: \"{message[:120]}\". If the user asked for it, "
                         "call again with confirm=true.")
+    return _send_message(name, number, message, app)
+
+
+def _send_message(name: str, number: str, message: str, app: str, check_sent: bool = True) -> str:
+    """Open the chat with the text, read it back, tap Send. check_sent=False (WhatsApp auto-reply) skips the
+    after-send check: each screen read costs ~3 s, and the text was already checked before Send."""
     _awake()
     if app == "whatsapp":
         url = f"https://api.whatsapp.com/send?phone={number.lstrip('+')}&text={quote(message, safe='')}"
@@ -276,6 +282,7 @@ def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool =
         send = _find_node(nodes, ids=ids, descs=descs)
         return (send, nodes) if send else None
 
+    time.sleep(0.7)  # let the chat open first: a screen read of the old screen is a wasted ~3 s
     got = _wait_ui(ready, 12)
     if got == "notwa":
         raise ToolError(f"{name} ({number}) isn't on WhatsApp. Try app='sms'.")
@@ -289,6 +296,8 @@ def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool =
     if typed.strip() != message.strip():  # read-back before sending
         raise ToolError(f"The message box shows \"{typed[:80]}\", not your text. Nothing was sent; check the phone.")
     _tap(send)
+    if not check_sent:
+        return f"Sent to {name} ({number}) on {app}: \"{message[:120]}\"."
 
     def sent(nodes):
         b = next((n for n in nodes if n["id"].rsplit("/", 1)[-1] in box_ids or n["cls"] == "EditText"), None)

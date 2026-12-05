@@ -127,7 +127,7 @@ def test_phone_switch_conversation_flows(env, monkeypatch, tmp_path):
     cfg["whatsapp_autoreply_enabled"] = False          # rules off: only the switch is on
     (tmp_path / "switch.json").write_text('{"on": true, "by": "Phone app"}')
     calls = []
-    monkeypatch.setattr(W, "ai_reply", lambda m, h: calls.append((m["text"], [x["text"] for x in h])) or f"re: {m['text']}")
+    monkeypatch.setattr(W, "ai_reply", lambda m, h, *a: calls.append((m["text"], [x["text"] for x in h])) or f"re: {m['text']}")
     monkeypatch.setattr(W, "_pending", {})
     tag = "919000000002@s.whatsapp.net"
     t = lambda s: T0.replace(second=s)
@@ -151,3 +151,26 @@ def test_ai_reply_is_cleaned_and_falls_back(monkeypatch):
     monkeypatch.setattr(W, "_groq", lambda: ("", "m"))
     assert W.ai_reply({"title": "Raj", "text": "hi"}) == W.AI_FALLBACK
     assert len(W._clean_ai("word " * 200)) <= W.MAX_AI_REPLY + 1
+
+
+def test_busy_mode_tells_once_then_stays_quiet(env, monkeypatch, tmp_path):
+    cfg, pushed, sent = env
+    (tmp_path / "switch.json").write_text('{"on": true, "mode": "meeting", "note": "free after 18:00"}')
+    got = []
+    monkeypatch.setattr(W, "ai_reply", lambda m, h, mode, note: got.append((mode, note)) or "In a meeting, text you after 6")
+    monkeypatch.setattr(W, "_pending", {})
+    tag = "919000000002@s.whatsapp.net"
+    W.tick("", T0)
+    W.tick(rec(tag, "Raj", "call?", MS0 + 1000), T0.replace(second=1))
+    W.tick(rec(tag, "Raj", "call?", MS0 + 1000), T0.replace(second=5))
+    assert sent == [("+919000000002", "In a meeting, text you after 6")] and got == [("meeting", "free after 18:00")]
+    W.tick(rec(tag, "Raj", "urgent pls", MS0 + 1000), T0.replace(second=10))
+    W.tick(rec(tag, "Raj", "urgent pls", MS0 + 1000), T0.replace(second=15))
+    assert len(sent) == 1                                  # told once; quiet for 30 min
+
+
+def test_switch_defaults(tmp_path, monkeypatch):
+    monkeypatch.setattr(W, "SWITCH_PATH", tmp_path / "s.json")
+    assert W.switch()["mode"] == "chat" and W.switch()["on"] is False
+    (tmp_path / "s.json").write_text('{"on": true, "mode": "evil", "note": "' + "x" * 999 + '"}')
+    assert W.switch()["mode"] == "chat" and len(W.switch()["note"]) == W.MAX_NOTE
