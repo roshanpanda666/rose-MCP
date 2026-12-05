@@ -307,3 +307,19 @@ def test_no_repeats_and_emoji_diet():
     assert W._emoji_diet("nice 😂🔥 bro 👍", []) == "nice 😂🔥 bro"          # one emoji (cluster) only
     assert W._emoji_diet("nice 😂", ["ok 👍", "sure"]) == "nice"             # had one recently: none now
     assert W._emoji_diet("👍", ["ok 👍"]) == "👍"
+
+
+def test_butler_mode_keeps_talking_without_emoji(env, monkeypatch, tmp_path):
+    cfg, pushed, sent = env
+    (tmp_path / "switch.json").write_text('{"on": true, "mode": "butler"}')
+    got = []
+    answers = iter(["Good day. Roshan is occupied; do leave your message.", "Noted, I shall pass it on."])
+    monkeypatch.setattr(W, "ai_reply", lambda m, h, mode, note: got.append(mode) or next(answers))
+    monkeypatch.setattr(W, "_pending", {})
+    tag = "919000000005@s.whatsapp.net"
+    W.tick("", T0)
+    for txt, s0 in (("hey", 1), ("tell him to call me", 10)):
+        W.tick(rec(tag, "Abhishek", txt, MS0 + 1000), T0.replace(second=s0))
+        W.tick(rec(tag, "Abhishek", txt, MS0 + 1000), T0.replace(second=s0 + 5))
+    assert len(sent) == 2 and got == ["butler", "butler"]           # interactive: no 30-min cooldown
+    assert W.switch()["mode"] == "butler"
