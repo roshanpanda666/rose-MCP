@@ -149,8 +149,15 @@ def test_phone_switch_conversation_flows(env, monkeypatch, tmp_path):
 
 def test_ai_reply_is_cleaned_and_falls_back(monkeypatch):
     monkeypatch.setattr(W, "_groq", lambda: ("", "m"))
-    assert W.ai_reply({"title": "Raj", "text": "hi"}) == W.AI_FALLBACK
+    assert W.ai_reply({"title": "Raj", "text": "hi"}) == {"reply": W.AI_FALLBACK, "plan": ""}
     assert len(W._clean_ai("word " * 200)) <= W.MAX_AI_REPLY + 1
+
+
+def test_parse_ai_json_and_never_sends_broken_json():
+    assert W._parse_ai('{"reply": "what time maa? 🙂", "plan": ""}') == ("what time maa? 🙂", "")
+    assert W._parse_ai('<think>x</think>{"reply": "ok", "plan": "Maa meets you at 18:30"}')[1] == "Maa meets you at 18:30"
+    assert W._parse_ai("haha what happened 😂") == ("haha what happened 😂", "")
+    assert W._parse_ai('{"reply": "oops') == ("", "")
 
 
 def test_busy_mode_tells_once_then_stays_quiet(env, monkeypatch, tmp_path):
@@ -191,3 +198,46 @@ def test_asked_if_bot_hands_chat_to_roshan(env, monkeypatch, tmp_path):
     W.tick(rec(tag, "Neha", "hello??", MS0 + 1000), T0.replace(second=10))
     W.tick(rec(tag, "Neha", "hello??", MS0 + 1000), T0.replace(second=15))
     assert sent == []                                   # Rose stays out of that chat for 30 min
+
+
+def test_inbox_logs_with_autoreply_off_and_digest_marks_read(env):
+    cfg, pushed, sent = env
+    cfg["whatsapp_autoreply_enabled"] = False             # nothing answers, but the inbox still fills
+    W.tick("", T0)
+    W.tick(rec("919000000004@s.whatsapp.net", "Sambit", "Sticker", MS0 + 1000), T0)
+    W.tick(rec("919000000005@s.whatsapp.net", "Abhishek", "picnic on sat?", MS0 + 2000), T0)
+    W.tick(rec("null", "WhatsApp", "2 messages from 2 chats", MS0 + 3000, flags="GROUP_SUMMARY"), T0)
+    assert sent == []
+    out = W.whatsapp_inbox()
+    assert [c["chat"] for c in out["chats"]] == ["Sambit", "Abhishek"] and out["count"] == 2
+    assert W.whatsapp_inbox()["chats"] == []               # read now
+    assert len(W.whatsapp_inbox(since_hours=72)["chats"]) == 2
+
+
+def test_plan_is_told_to_roshan_once_and_his_answer_is_remembered(env, monkeypatch, tmp_path):
+    cfg, pushed, sent = env
+    (tmp_path / "switch.json").write_text('{"on": true, "mode": "chat"}')
+    answers = iter([{"reply": "oh nice, what time maa? 🙂", "plan": ""},
+                    {"reply": "ok let me check and confirm 👍", "plan": "Maa will meet you today at 18:30"},
+                    {"reply": "👍", "plan": "Maa will meet you today at 18:30"}])
+    seen = []
+    monkeypatch.setattr(W, "ai_reply", lambda m, h, *a: seen.append([x["text"] for x in h]) or next(answers))
+    monkeypatch.setattr(W, "_pending", {})
+    notices = []
+    monkeypatch.setattr(W, "_post_notice", lambda text: notices.append(text))
+    tag = "919000000002@s.whatsapp.net"
+    t = lambda s: T0.replace(second=s)
+    W.tick("", t(0))
+    for i, (txt, s0) in enumerate([("we will meet you today", 1), ("6.30", 10), ("ok", 20)]):
+        W.tick(rec(tag, "Maa", txt, MS0 + 1000), t(s0))
+        W.tick(rec(tag, "Maa", txt, MS0 + 1000), t(s0 + 5))
+    assert len(sent) == 3
+    assert len(notices) == 1 and "Maa will meet you today at 18:30" in notices[0] and "Maa" in notices[0]
+    assert [p for p in pushed if "plan" in p[0]][0][1].startswith("Maa will meet you today at 18:30")
+    W.note_sent("Maa", "+91 90000 00002", "sorry maa, free at 7.30")   # Roshan answers via phone_message
+    st = W._load()
+    assert st["convo"]["+919000000002"][-1]["text"] == "sorry maa, free at 7.30"
+    assert st["plans"]["+919000000002"]["answered"]
+    chat = W.whatsapp_inbox()["chats"][0]
+    assert chat["chat"] == "Maa" and "you answered" in chat["plan"]
+    assert [x["who"] for x in chat["messages"]][-2:] == ["rose", "me"]

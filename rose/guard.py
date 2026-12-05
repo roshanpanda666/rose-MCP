@@ -61,7 +61,7 @@ UNTRUSTED_TOOLS = {
     "workspace", "webcam_live_frame", "motion_events",
     "memory_search", "memory_list", "memory_recall", "memory_graph", "git_status", "git_diff_summary", "git_log_today", "project_logs",
     "explain_error", "claude_job_status", "activity_today", "standup", "list_projects",
-    "phone_contacts", "phone_ui_list", "phone_notifications", "phone_status",
+    "phone_contacts", "phone_ui_list", "phone_notifications", "phone_status", "whatsapp_inbox",
     "today_overview", "failure_report",
     "clipboard_history", "screen_ocr", "find_on_screen", "screen_elements", "docker", "list_routines",
     "list_triggers", "phone_get_files", "check_approval", "undo_history", "recording_list",

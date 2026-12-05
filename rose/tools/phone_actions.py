@@ -304,6 +304,9 @@ def _send_message(name: str, number: str, message: str, app: str, check_sent: bo
         empty = b is None or not b["text"].strip() or b["text"].strip() != message.strip()
         return empty and any(message.strip()[:60] in (n["text"] or "") for n in nodes)
 
+    if app == "whatsapp":  # the user's own message: Rose's WhatsApp inbox and auto-reply should know it
+        from rose import whatsapp_autoreply
+        whatsapp_autoreply.note_sent(name, number, message)
     if _wait_ui(sent, 6):
         return f"Sent to {name} ({number}) on {app}: \"{message[:120]}\"."
     return (f"Tapped Send for {name} ({number}) on {app}, but couldn't see the message in the chat yet. "
