@@ -436,7 +436,7 @@ def build_http_server(public_url: str) -> MCPServer:  # noqa: C901 (route defini
             return HTMLResponse(auth.approval_page(None, f"This approval is {rec['status'] if rec else 'unknown'}."),
                                 404, headers=no_frame)
         if rec.get("mode") == "fingerprint":  # passkey page (its own CSP allows only its inline script)
-            page, nonce = fingerprint.approval_page(rec)
+            page, nonce = fingerprint.approval_page(rec, local=fingerprint.is_local(request))
             return HTMLResponse(page, headers=fingerprint.headers(nonce))
         return HTMLResponse(auth.approval_page(rec), headers=no_frame)
 

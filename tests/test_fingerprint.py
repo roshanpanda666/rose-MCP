@@ -807,3 +807,15 @@ def test_other_clients_never_get_an_app_session(fpmode, settings):
     assert guard.guarded("phone_call", lambda: "called", read_only=False)()["status"] == "approval_required"
     phone_state = fp._read(fp.WINDOWS, {})["Claude (test)"]
     assert not phone_state.get("session")
+
+
+def test_local_page_puts_passphrase_first(fpmode):
+    from types import SimpleNamespace
+    aid = guard.guarded("read_file", lambda path="x": "text", read_only=True)()["approval_id"]
+    page, _ = fp.approval_page(guard.load_approval(aid), local=True)
+    assert "ROSE passphrase" in page and "Approve with fingerprint" not in page and "Phone dead or lost?" not in page
+    req = lambda host, fwd="", client="127.0.0.1": SimpleNamespace(
+        headers={"host": host, **({"x-forwarded-for": fwd} if fwd else {})}, client=SimpleNamespace(host=client))
+    assert fp.is_local(req("127.0.0.1:8765"))
+    assert not fp.is_local(req("abc-def.ngrok-free.dev"))           # through the tunnel
+    assert not fp.is_local(req("127.0.0.1:8765", fwd="1.2.3.4"))      # forwarded

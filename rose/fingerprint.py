@@ -1196,8 +1196,16 @@ def _json_for_script(obj) -> str:
     return json.dumps(obj).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def approval_page(rec: dict | None, message: str = "") -> tuple[str, str]:
-    """Fingerprint approval page; returns (html, CSP nonce)."""
+def is_local(request) -> bool:
+    """Opened on the laptop itself (http://127.0.0.1:<port>), not through the public tunnel (which forwards)."""
+    host = request.headers.get("host", "").split(":")[0]
+    return host in ("127.0.0.1", "localhost") and not request.headers.get("x-forwarded-for") \
+        and getattr(request.client, "host", "") in ("127.0.0.1", "::1")
+
+
+def approval_page(rec: dict | None, message: str = "", local: bool = False) -> tuple[str, str]:
+    """Fingerprint approval page; returns (html, CSP nonce). local: opened on the laptop (no passkey there, and
+    no ngrok warning page): the passphrase + key press comes first."""
     from rose import guard
     nonce = secrets.token_urlsafe(16)
     if rec is None or rec.get("status") != "pending":
@@ -1225,6 +1233,10 @@ def approval_page(rec: dict | None, message: str = "") -> tuple[str, str]:
                 "<div class='row'><button class='ok' name='action' value='fallback'>Continue on the laptop</button></div>"
                 "<p class='note'>Then press the key ROSE shows here and on the laptop screen, on the laptop itself.</p></form>")
     lost = bool(rec.get("lost") or lost_armed())
+    if local and not lost:
+        body = head + "<p>On this laptop: enter your ROSE passphrase, then press the keys ROSE shows.</p>" \
+            + fallback + err + deny
+        return _page(body, nonce), nonce
     if lost:
         body = head + "<p>Lost-phone mode is on: approve with your passphrase plus a key press on the laptop.</p>" \
             + fallback + err + deny
@@ -1340,8 +1352,8 @@ def add_routes(mcp) -> None:
         except LookupError as e:
             return html_resp(approval_page(None, str(e)), 400)
         except PermissionError as e:
-            return html_resp(approval_page(guard.load_approval(aid), str(e)), 401)
-        return html_resp(approval_page(rec) if rec["status"] == "pending" else
+            return html_resp(approval_page(guard.load_approval(aid), str(e), local=is_local(request)), 401)
+        return html_resp(approval_page(rec, local=is_local(request)) if rec["status"] == "pending" else
                          approval_page(None, f"This approval is {rec['status']}."))
 
     @mcp.custom_route(DEVICE_APPROVE_PATH, methods=["GET"], include_in_schema=False)
