@@ -54,6 +54,7 @@ button { font: inherit; }
 .wheel-ring.dragging .wheel-item { transition: background .15s, opacity .2s; }
 .wheel-item .wi-inner { display: grid; place-items: center; gap: 1px; transition: transform .35s cubic-bezier(.2,.8,.2,1); }
 .wheel-ring.dragging .wheel-item .wi-inner { transition: none; }
+.wheel-item .lic { color: var(--accent); transition: color .15s; }  /* icons follow the theme, like the dial */
 .wheel-item .wi-label { font-size: 9.5px; color: var(--muted); max-width: 62px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wheel-item.focus { background: color-mix(in srgb, var(--accent) 22%, var(--panel-2)); border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }

@@ -239,7 +239,16 @@ function renderCur() {
   });
 }
 function closeText() {
-  if (cur && cur.msg) { cur.msg.querySelector(".bub").classList.remove("cursor"); cur.msg = null; }
+  if (cur && cur.msg) {
+    // Render now: a reply that arrives in one piece right before the turn ends would otherwise be dropped,
+    // because the queued animation frame finds cur.msg already cleared and leaves the bubble empty.
+    const bub = cur.msg.querySelector(".bub");
+    cur.msg._text = cur.text;
+    bub.innerHTML = window.renderMarkdown(cur.text);
+    bub.classList.remove("cursor");
+    cur.msg = null;
+    stick();
+  }
 }
 
 window.rose.onUserMsg(({ text, voice }) => { addUser(text, { voice, time: hhmm() }); });
