@@ -241,3 +241,61 @@ def test_plan_is_told_to_roshan_once_and_his_answer_is_remembered(env, monkeypat
     chat = W.whatsapp_inbox()["chats"][0]
     assert chat["chat"] == "Maa" and "you answered" in chat["plan"]
     assert [x["who"] for x in chat["messages"]][-2:] == ["rose", "me"]
+
+
+def test_never_list_keeps_rose_quiet_but_logs(env, monkeypatch, tmp_path):
+    cfg, pushed, sent = env
+    (tmp_path / "switch.json").write_text('{"on": true, "mode": "chat", "never": "Boss, +91 90000 00009"}')
+    monkeypatch.setattr(W, "ai_reply", lambda *a: {"reply": "hey 🙂", "plan": ""})
+    monkeypatch.setattr(W, "_pending", {})
+    W.tick("", T0)
+    for s0 in (1, 5):
+        W.tick("\n".join([rec("919000000008@s.whatsapp.net", "Boss", "status?", MS0 + 1000),
+                          rec("919000000009@s.whatsapp.net", "Ravi", "yo", MS0 + 1000),
+                          rec("919000000007@s.whatsapp.net", "Asha", "hii", MS0 + 1000)]), T0.replace(second=s0))
+    assert sent == [("+919000000007", "hey 🙂")]                # Boss by name, Ravi by number: no reply
+    assert {c["chat"] for c in W.whatsapp_inbox()["chats"]} == {"Boss", "Ravi", "Asha"}
+
+
+def test_important_people_and_urgent_words_alert_even_when_off(env, tmp_path):
+    cfg, pushed, sent = env
+    cfg["whatsapp_autoreply_enabled"] = False
+    (tmp_path / "switch.json").write_text('{"on": false, "vip": "Maa"}')
+    W.tick("", T0)
+    W.tick(rec("919000000002@s.whatsapp.net", "Maa", "beta?", MS0 + 1000), T0)
+    W.tick(rec("919000000002@s.whatsapp.net", "Maa", "hello", MS0 + 2000), T0)       # within 5 min: quiet
+    W.tick(rec("919000000005@s.whatsapp.net", "Abhishek", "URGENT call me", MS0 + 3000), T0)
+    W.tick(rec("919000000006@s.whatsapp.net", "Sunil", "how you doing", MS0 + 4000), T0)
+    W.tick(rec("1203630@g.us", "Family: Dad", "urgent!!", MS0 + 5000), T0)            # groups never
+    alerts = [p for p in pushed if p[0].startswith("💬")]
+    assert [a[0] for a in alerts] == ["💬 Maa", "💬 Abhishek · urgent"] and sent == []
+
+
+def test_morning_digest_once_after_time(env, monkeypatch):
+    cfg, pushed, sent = env
+    cfg["whatsapp_autoreply_enabled"] = False
+    notices = []
+    monkeypatch.setattr(W, "_post_notice", notices.append)
+    monkeypatch.setattr(W, "_digest_done", "")
+    monkeypatch.setattr(W, "_groq_text", lambda system, user: "Abhishek: picnic Sat, wants you free\nSambit: stickers")
+    night = T0.replace(hour=1)
+    W.tick("", night)
+    W.tick(rec("919000000005@s.whatsapp.net", "Abhishek", "picnic sat?", MS0 + 1000), night)
+    W.tick(rec("919000000004@s.whatsapp.net", "Sambit", "Sticker", MS0 + 2000), night)
+    p = []
+    assert W.digest(T0.replace(hour=7, minute=0), push=lambda *a, **k: p.append(a)) == ""   # not 07:30 yet
+    out = W.digest(T0.replace(hour=7, minute=31), push=lambda *a, **k: p.append(a))
+    assert out.startswith("Abhishek") and p[0][0] == "🌅 WhatsApp: 2 messages from 2 chats"
+    import time as _t
+    _t.sleep(0.05)
+    assert notices and "Sambit" in notices[0]
+    assert W.digest(T0.replace(hour=8), push=lambda *a, **k: p.append(a)) == "" and len(p) == 1  # once a day
+    assert len(W.whatsapp_inbox()["chats"]) == 2                                             # still unread
+
+
+def test_reply_goes_to_the_number_that_texted(env):
+    W.tick("", T0)
+    W.tick(rec("919000000005@s.whatsapp.net", "Abhishek Rao", "picnic sat?", MS0 + 1000), T0)
+    assert W.inbox_contact("abhishek rao") == ("Abhishek Rao", "+919000000005")
+    assert W.inbox_contact("Abhishek") == ("Abhishek Rao", "+919000000005")    # only one Abhishek texted
+    assert W.inbox_contact("Ravi") is None and W.inbox_contact("+91 9000") is None

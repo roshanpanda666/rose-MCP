@@ -253,7 +253,11 @@ def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool =
     app = app.strip().lower()
     if app not in ("whatsapp", "sms"):
         raise ToolError("app must be 'whatsapp' or 'sms'.")
-    name, number = _resolve(who)
+    hit = None
+    if app == "whatsapp":  # someone who just texted: answer the exact chat they wrote from
+        from rose import whatsapp_autoreply
+        hit = whatsapp_autoreply.inbox_contact(who)
+    name, number = hit or _resolve(who)
     if not confirm:
         raise ToolError(f"This sends to {name} ({number}) on {app}: \"{message[:120]}\". If the user asked for it, "
                         "call again with confirm=true.")
