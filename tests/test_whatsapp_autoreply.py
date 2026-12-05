@@ -72,6 +72,7 @@ def env(monkeypatch, tmp_path):
            "whatsapp_autoreply_max_per_hour": 10, "whatsapp_autoreply_rules": RULES}
     monkeypatch.setattr(W, "load_config", lambda: dict(cfg))
     monkeypatch.setattr(W, "STATE_PATH", tmp_path / "wa.json")
+    monkeypatch.setattr(W, "SWITCH_PATH", tmp_path / "switch.json")
     monkeypatch.setattr(W, "_started_ms", 0)
     monkeypatch.setattr(W, "_seen", set())
     monkeypatch.setattr(W, "_phone_busy", lambda: "")
@@ -119,3 +120,26 @@ def test_hourly_cap(env):
 def test_tool_test_action(env):
     assert W.whatsapp_autoreply("test", sender="Mom", text="where are you")["rule"] == "mom"
     assert W.whatsapp_autoreply("test", sender="+44 7700 900123", text="hi")["would_reply"] is False
+
+
+def test_phone_switch_turns_on_ai_replies_with_caps(env, monkeypatch, tmp_path):
+    cfg, pushed, sent = env
+    cfg["whatsapp_autoreply_enabled"] = False          # rules off: only the switch is on
+    (tmp_path / "switch.json").write_text('{"on": true, "by": "Phone app"}')
+    seen = []
+    monkeypatch.setattr(W, "ai_reply", lambda m: seen.append(m["text"]) or W.AI_MARK + "He'll get back to you.")
+    W.tick("", T0)
+    out = W.tick(rec("919000000002@s.whatsapp.net", "Raj", "hi there", MS0 + 1000), T0)
+    assert out[0]["rule"] == "ai" and sent[-1] == ("+919000000002", "🤖 He'll get back to you.")
+    assert seen == ["hi there"]
+    W.tick(rec("919000000002@s.whatsapp.net", "Raj", "you there?", MS0 + 2000), T0)
+    assert len(sent) == 1                               # per-chat cooldown (2 min)
+    assert W.tick(rec("1203630@g.us", "Family: Dad", "dinner?", MS0 + 3000), T0) == []  # never groups
+    (tmp_path / "switch.json").write_text('{"on": false}')
+    assert W.tick(rec("919000000003@s.whatsapp.net", "Asha", "hey", MS0 + 4000), T0) == []
+
+
+def test_ai_reply_is_cleaned_and_falls_back(monkeypatch):
+    monkeypatch.setattr(W, "_groq", lambda: ("", "m"))
+    assert W.ai_reply({"title": "Raj", "text": "hi"}) == W.AI_MARK + W.AI_FALLBACK
+    assert len(W._clean_ai("word " * 200)) <= W.MAX_AI_REPLY + 1
