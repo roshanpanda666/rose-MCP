@@ -264,7 +264,7 @@ def _in_hours(span: tuple[int, int] | None, now: datetime) -> bool:
 
 def match(msg: dict, rule_list: list[dict], now: datetime) -> dict | None:
     """First rule that answers this message, or None."""
-    if msg["group"] or msg["summary"]:
+    if msg["group"] or msg["summary"] or msg["title"].strip().casefold() == "you":  # "You" = your own chat
         return None
     for r in rule_list:
         if _sender_ok(r, msg) and _in_hours(r["hours"], now) and (r["match"] is None or r["match"].search(msg["text"])):
@@ -757,10 +757,11 @@ def _answer(st, m, rule, reply, dry, cap, ts, push, checked=False) -> list[dict]
             push("WhatsApp auto-reply sent", f"To {m['title']}: \"{reply[:120]}\"", tags="speech_balloon",
                  priority=quiet)
         except ToolError as e:
-            outcome = "failed"
-            push("WhatsApp auto-reply failed", f"To {m['title']}: {str(e)[:160]}", tags="warning")
+            outcome, err = "failed", str(e)[:200]
+            push("WhatsApp auto-reply failed", f"To {m['title']}: {err[:160]}", tags="warning")
     _record(st, m, rule, ts, outcome, reply)
-    _log({"event": f"wa_autoreply_{outcome}", "to": m["title"], "rule": rule["name"]})
+    _log({"event": f"wa_autoreply_{outcome}", "to": m["title"], "rule": rule["name"],
+          **({"error": err} if outcome == "failed" else {})})
     return [{"to": m["title"], "rule": rule["name"], "outcome": outcome}]
 
 
