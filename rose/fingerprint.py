@@ -183,6 +183,16 @@ def lost_armed() -> bool:
     return LOST_FLAG.exists()
 
 
+def link_for(who: str, url: str) -> str:
+    """The approval link to hand a client. The Rose apps get the public page (fingerprint on the phone). Other
+    clients (claude.ai...) get ROSE's laptop page: the public ngrok link opens ngrok's warning page first, which
+    some browsers show blank; the phone gets the push anyway."""
+    if who in (load_config().get("fingerprint_trusted_clients", ["Phone app"]) or []):
+        return url
+    u = urlparse(url)
+    return f"http://127.0.0.1:{load_config()['http_port']}{u.path}?{u.query}"
+
+
 def public_base() -> str:
     return (get_public_url() or f"http://127.0.0.1:{load_config()['http_port']}").rstrip("/")
 
@@ -662,12 +672,12 @@ def _new_approval(name: str, args: dict, who: str, fresh: bool, lost: bool = Fal
     return {
         "status": "approval_required",
         "approval_id": aid,
-        "approval_url": url,
+        "approval_url": link_for(who, url),
         "action": summary,
         "next": ("Nothing has happened yet. ROSE sent an approval request to the user's phone. Tell them what "
-                 "it will do; they approve it with their fingerprint on the phone (or, if the phone is dead, the "
-                 "laptop fallback) within 10 minutes. Then call check_approval(approval_id) for the result. "
-                 "Never ask the user for their passphrase in chat."),
+                 "it will do; they approve it with their fingerprint from the notification on their phone, or "
+                 "on the ROSE laptop itself at approval_url (give that link exactly), within 10 minutes. Then "
+                 "call check_approval(approval_id) for the result. Never ask the user for their passphrase in chat."),
     }
 
 
@@ -737,7 +747,7 @@ def gate(name: str, bound: dict, who: str, fresh: bool = False, read_only: bool 
         if existing:
             from rose import guard
             return {"status": "approval_required", "approval_id": existing["id"],
-                    "approval_url": f"{public_base()}{guard.APPROVE_PATH}?id={existing['id']}",
+                    "approval_url": link_for(who, f"{public_base()}{guard.APPROVE_PATH}?id={existing['id']}"),
                     "action": existing["summary"], "next": "Waiting for the user's fingerprint on the phone."}
     return _new_approval(name, bound, who, fresh=fresh)
 

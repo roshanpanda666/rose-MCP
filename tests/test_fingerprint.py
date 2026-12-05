@@ -581,10 +581,11 @@ def test_push_opens_browser_page_app_is_an_option(appmode, monkeypatch):
     monkeypatch.setattr(rose.push, "push", lambda title, message="", **k: sent.append(k))
     res = guard.guarded("read_file", lambda path="x": "text", read_only=True)()
     k = sent[-1]
-    assert k["url"] == res["approval_url"]                      # tap: the approval page in the browser
-    assert k["actions"][0]["url"] == res["approval_url"] and k["actions"][0]["label"] == "Approve in browser"
+    assert k["url"] == f"https://rose.example.test/rose/approve?id={res['approval_id']}"  # tap: the public page
+    assert k["actions"][0]["url"] == k["url"] and k["actions"][0]["label"] == "Approve in browser"
     assert k["actions"][1]["url"].startswith("rosevoice://approve?u=https%3A%2F%2Frose.example.test%2Frose%2Fapprove%3Fid%3D")
-    assert k["approve_url"] == res["approval_url"]  # rides on the desktop notification to the phone app
+    assert k["approve_url"] == k["url"]  # rides on the desktop notification to the phone app
+    assert res["approval_url"].startswith("http://127.0.0.1:")  # a non-app client gets the laptop page
 
 
 # ---------------- trusted clients (the Rose apps) ----------------
@@ -819,3 +820,9 @@ def test_local_page_puts_passphrase_first(fpmode):
     assert fp.is_local(req("127.0.0.1:8765"))
     assert not fp.is_local(req("abc-def.ngrok-free.dev"))           # through the tunnel
     assert not fp.is_local(req("127.0.0.1:8765", fwd="1.2.3.4"))      # forwarded
+
+
+def test_claude_gets_laptop_link_apps_get_public(fpmode):
+    assert fp.link_for("Phone app", "https://x.ngrok-free.dev/rose/approve?id=a").startswith("https://x.ngrok")
+    assert fp.link_for("Claude (b1)", "https://x.ngrok-free.dev/rose/approve?id=a") == \
+        f"http://127.0.0.1:{fp.load_config()['http_port']}/rose/approve?id=a"
