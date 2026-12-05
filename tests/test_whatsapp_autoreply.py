@@ -122,24 +122,32 @@ def test_tool_test_action(env):
     assert W.whatsapp_autoreply("test", sender="+44 7700 900123", text="hi")["would_reply"] is False
 
 
-def test_phone_switch_turns_on_ai_replies_with_caps(env, monkeypatch, tmp_path):
+def test_phone_switch_conversation_flows(env, monkeypatch, tmp_path):
     cfg, pushed, sent = env
     cfg["whatsapp_autoreply_enabled"] = False          # rules off: only the switch is on
     (tmp_path / "switch.json").write_text('{"on": true, "by": "Phone app"}')
-    seen = []
-    monkeypatch.setattr(W, "ai_reply", lambda m: seen.append(m["text"]) or W.AI_MARK + "He'll get back to you.")
-    W.tick("", T0)
-    out = W.tick(rec("919000000002@s.whatsapp.net", "Raj", "hi there", MS0 + 1000), T0)
-    assert out[0]["rule"] == "ai" and sent[-1] == ("+919000000002", "🤖 He'll get back to you.")
-    assert seen == ["hi there"]
-    W.tick(rec("919000000002@s.whatsapp.net", "Raj", "you there?", MS0 + 2000), T0)
-    assert len(sent) == 1                               # per-chat cooldown (2 min)
-    assert W.tick(rec("1203630@g.us", "Family: Dad", "dinner?", MS0 + 3000), T0) == []  # never groups
+    calls = []
+    monkeypatch.setattr(W, "ai_reply", lambda m, h: calls.append((m["text"], [x["text"] for x in h])) or f"re: {m['text']}")
+    monkeypatch.setattr(W, "_pending", {})
+    tag = "919000000002@s.whatsapp.net"
+    t = lambda s: T0.replace(second=s)
+    W.tick("", t(0))
+    # two quick messages: WhatsApp updates ONE notification and keeps its `when`
+    assert W.tick(rec(tag, "Maa", "kaha ho?", MS0 + 1000), t(1)) == []     # still typing: wait
+    assert W.tick(rec(tag, "Maa", "khana khaya?", MS0 + 1000), t(2)) == []  # same `when`, new text: still new
+    out = W.tick(rec(tag, "Maa", "khana khaya?", MS0 + 1000), t(6))          # quiet for 4 s: answer both
+    assert out[0]["outcome"] == "sent" and calls[0] == ("kaha ho?\nkhana khaya?", [])
+    assert sent[-1] == ("+919000000002", "re: kaha ho?\nkhana khaya?")
+    # she answers back right away: no cooldown, and Rose sees the conversation so far
+    W.tick(rec(tag, "Maa", "ok beta", MS0 + 1000), t(8))
+    W.tick(rec(tag, "Maa", "ok beta", MS0 + 1000), t(12))
+    assert len(sent) == 2 and calls[1][1] == ["kaha ho?", "khana khaya?", "re: kaha ho?\nkhana khaya?"]
+    assert W.tick(rec("1203630@g.us", "Family: Dad", "dinner?", MS0 + 3000), t(20)) == []  # never groups
     (tmp_path / "switch.json").write_text('{"on": false}')
-    assert W.tick(rec("919000000003@s.whatsapp.net", "Asha", "hey", MS0 + 4000), T0) == []
+    assert W.tick(rec("919000000003@s.whatsapp.net", "Asha", "hey", MS0 + 4000), t(30)) == []
 
 
 def test_ai_reply_is_cleaned_and_falls_back(monkeypatch):
     monkeypatch.setattr(W, "_groq", lambda: ("", "m"))
-    assert W.ai_reply({"title": "Raj", "text": "hi"}) == W.AI_MARK + W.AI_FALLBACK
+    assert W.ai_reply({"title": "Raj", "text": "hi"}) == W.AI_FALLBACK
     assert len(W._clean_ai("word " * 200)) <= W.MAX_AI_REPLY + 1
