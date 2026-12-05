@@ -19,7 +19,7 @@ import re
 import time
 from typing import Literal
 
-from rose.common import ToolError
+from rose.common import ToolError, _log
 from rose.tools import phone
 
 STREAMS = {"call": 0, "system": 1, "ring": 2, "media": 3, "alarm": 4, "notification": 5}
@@ -266,6 +266,88 @@ def _locked() -> bool:
     return bool(re.search(r"(isKeyguardShowing|mShowingLockscreen)=true", out))
 
 
+# ---------------- unlock with the saved PIN ----------------
+# The phone's PIN, saved once on the laptop with `rose phone-pin set` (never through chat or a model), encrypted
+# with a key kept in a separate 0600 file. phone_unlock is approval-gated for every call (guard.ALWAYS_APPROVE and
+# NO_GRANT_TOOLS): the user approves with fingerprint/passphrase, then ROSE types the PIN. One wrong PIN stops
+# further tries for UNLOCK_BACKOFF_S, so a stale PIN can't lock the phone out.
+
+UNLOCK_BACKOFF_S = 600
+_unlock_failed_at = 0.0
+
+
+def _pin_paths():
+    from rose.config import ROSE_HOME
+    d = ROSE_HOME / "auth"
+    return d, d / "phone_pin.bin", d / "phone_pin.key"
+
+
+def set_pin(pin: str) -> None:
+    import os
+    from cryptography.fernet import Fernet
+    pin = pin.strip()
+    if not re.fullmatch(r"[0-9A-Za-z!@#$%^&*()_+=.,:;?-]{4,32}", pin):
+        raise ToolError("PIN/password must be 4-32 characters (letters, digits, common symbols; no spaces).")
+    d, data, keyf = _pin_paths()
+    d.mkdir(parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    key = Fernet.generate_key()
+    for path, blob in ((keyf, key), (data, Fernet(key).encrypt(pin.encode()))):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(blob)
+
+
+def clear_pin() -> bool:
+    d, data, keyf = _pin_paths()
+    had = data.exists()
+    for f in (data, keyf):
+        f.unlink(missing_ok=True)
+    return had
+
+
+def has_pin() -> bool:
+    return _pin_paths()[1].exists()
+
+
+def _get_pin() -> str:
+    from cryptography.fernet import Fernet, InvalidToken
+    d, data, keyf = _pin_paths()
+    try:
+        return Fernet(keyf.read_bytes()).decrypt(data.read_bytes()).decode()
+    except (OSError, InvalidToken, ValueError):
+        raise ToolError("No phone PIN saved. The user can save it on the laptop with `rose phone-pin set`, or "
+                        "unlock the phone by hand.") from None
+
+
+def phone_unlock() -> str:
+    """Unlock the phone with the PIN saved on the laptop (`rose phone-pin set`); the user approves every time.
+    Use when a phone action says the phone is locked, then retry that action."""
+    global _unlock_failed_at
+    phone._shell("input", "keyevent", "KEYCODE_WAKEUP")
+    time.sleep(0.4)
+    if not _locked():
+        return "The phone is already unlocked."
+    if time.time() - _unlock_failed_at < UNLOCK_BACKOFF_S:
+        raise ToolError("The saved PIN didn't work a few minutes ago; not trying again (the phone could lock "
+                        "itself out). Unlock it by hand, or save the right PIN with `rose phone-pin set`.")
+    pin = _get_pin()
+    m = re.search(r"(\d+)x(\d+)", phone._adb("shell", "wm size"))
+    w, h = (int(m[1]), int(m[2])) if m else (1080, 2400)
+    phone._shell("input", "swipe", str(w // 2), str(h * 85 // 100), str(w // 2), str(h * 30 // 100), "250")
+    time.sleep(0.8)  # the PIN pad slides up
+    phone._shell("input", "text", pin)
+    phone._shell("input", "keyevent", "KEYCODE_ENTER")
+    time.sleep(1.5)
+    if _locked():
+        _unlock_failed_at = time.time()
+        _log({"event": "phone_unlock_failed"})
+        raise ToolError("Typed the saved PIN but the phone is still locked (wrong PIN, or it wants a "
+                        "fingerprint/pattern). Not retrying. Unlock it by hand.")
+    _log({"event": "phone_unlocked"})
+    return "Phone unlocked."
+
+
 def phone_screen(action: Literal["wake", "lock", "unlock"]) -> str:
     """Phone screen: wake it, lock it (screen off), or unlock (only swipe/no-PIN locks; never enters a PIN)."""
     if action == "lock":
@@ -277,7 +359,9 @@ def phone_screen(action: Literal["wake", "lock", "unlock"]) -> str:
     phone._shell("wm", "dismiss-keyguard")
     time.sleep(0.8)
     if _locked():
-        return "The phone has a PIN/pattern/fingerprint lock: ROSE woke it, but the user has to unlock it."
+        return ("The phone has a PIN lock: use phone_unlock (the user approves it; it types the PIN saved on the "
+                "laptop)." if has_pin() else "The phone has a PIN/pattern lock and no PIN is saved: the user can "
+                "save one with `rose phone-pin set` on the laptop, or unlock it by hand.")
     return "Phone unlocked."
 
 

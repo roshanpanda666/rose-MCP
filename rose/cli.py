@@ -304,6 +304,32 @@ def cmd_watch(args) -> int:
     return watch.run()
 
 
+def cmd_phone_pin(args) -> int:
+    """Save the phone's PIN so Rose can unlock it (each unlock still needs your approval)."""
+    import getpass
+
+    from rose.tools import phone_control as pc
+    action = args.action
+    if action == "status":
+        print("Phone PIN saved: Rose can unlock the phone after you approve." if pc.has_pin()
+              else "No phone PIN saved: `rose phone-pin set`.")
+        return 0
+    if action == "clear":
+        print("Phone PIN removed." if pc.clear_pin() else "No phone PIN was saved.")
+        return 0
+    a = getpass.getpass("Phone PIN/password (not shown): ")
+    if a != getpass.getpass("Again: "):
+        print("They don't match; nothing saved.")
+        return 1
+    try:
+        pc.set_pin(a)
+    except Exception as e:
+        print(e)
+        return 1
+    print("Saved (encrypted, ~/rose/auth). Rose asks for your approval every time she unlocks the phone.")
+    return 0
+
+
 def cmd_push(args) -> int:
     from rose import push
     return push.cli(args.rest)
@@ -514,6 +540,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("install-services", help="install v3 systemd services (replaces rose-remote)") \
         .set_defaults(fn=cmd_install_services)
     sub.add_parser("watch", help="run watchers + schedules (rose-watch.service)").set_defaults(fn=cmd_watch)
+    p = sub.add_parser("phone-pin", help="save the phone PIN so Rose can unlock it after your approval")
+    p.add_argument("action", nargs="?", choices=["set", "status", "clear"], default="status")
+    p.set_defaults(fn=cmd_phone_pin)
     p = sub.add_parser("push", help="phone notifications via ntfy: setup | test | status | off")
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_push)

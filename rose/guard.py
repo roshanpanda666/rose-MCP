@@ -89,7 +89,7 @@ NO_GRANT_TOOLS = {"hand_to_claude", "project_run", "docker", "git_commit", "writ
                   "copy_file", "trash_file", "unzip_file", "new_project", "run_routine", "save_routine",
                   "schedule_add", "send_to_phone", "forge_run", "forge_send", "phone_call", "phone_message",
                   "phone_call_control", "phone_power", "power_control", "stop_process", "wifi_connect",
-                  "memory_forget", "agent_browser_open", "agent_browser_fill", "phone_open_url"}
+                  "memory_forget", "agent_browser_open", "agent_browser_fill", "phone_open_url", "phone_unlock"}
 
 # Read-only by annotation, but they send text to outside services: blocked in lockdown like any write.
 OPEN_WORLD_READS = {"freellm_ask", "freellm_web_search", "today_overview", "github_my_prs", "github_pr_status",
@@ -116,7 +116,9 @@ GRANT_FILE = ROSE_HOME / "approval_grant.json"
 # Always approval-gated for remote clients, whatever approval_required_tools says (camera access).
 ALWAYS_APPROVE = {"webcam_capture", "webcam_live_frame", "webcam_live_stream", "mic_live_start", "motion_watch_start",
                   # the phone's camera, microphone and whereabouts
-                  "phone_location", "phone_photo", "phone_mic_record", "phone_lost_mode"}
+                  "phone_location", "phone_photo", "phone_mic_record", "phone_lost_mode",
+                  # types the saved phone PIN: approved every single time
+                  "phone_unlock"}
 
 # Typical prompt-injection phrasing. A hit is a warning sign, not proof (and a miss proves nothing).
 INJECTION_PATTERNS = [
