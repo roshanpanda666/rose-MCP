@@ -183,21 +183,21 @@ def test_switch_defaults(tmp_path, monkeypatch):
     assert W.switch()["mode"] == "chat" and len(W.switch()["note"]) == W.MAX_NOTE
 
 
-def test_asked_if_bot_hands_chat_to_roshan(env, monkeypatch, tmp_path):
+def test_asked_if_bot_skips_only_that_question(env, monkeypatch, tmp_path):
     cfg, pushed, sent = env
     (tmp_path / "switch.json").write_text('{"on": true, "mode": "chat"}')
-    replies = iter(["HANDOFF", "should not be sent"])
+    replies = iter(["HANDOFF", "all good, you? 🙂"])
     monkeypatch.setattr(W, "ai_reply", lambda *a: next(replies))
     monkeypatch.setattr(W, "_pending", {})
     tag = "919000000002@s.whatsapp.net"
     W.tick("", T0)
     W.tick(rec(tag, "Neha", "is this a bot?", MS0 + 1000), T0.replace(second=1))
     out = W.tick(rec(tag, "Neha", "is this a bot?", MS0 + 1000), T0.replace(second=5))
-    assert out[0]["outcome"] == "handed_off" and sent == []
+    assert out[0]["outcome"] == "asked_if_bot" and sent == []
     assert "asked if it's really you" in pushed[-1][0]
-    W.tick(rec(tag, "Neha", "hello??", MS0 + 1000), T0.replace(second=10))
-    W.tick(rec(tag, "Neha", "hello??", MS0 + 1000), T0.replace(second=15))
-    assert sent == []                                   # Rose stays out of that chat for 30 min
+    W.tick(rec(tag, "Neha", "how are you", MS0 + 1000), T0.replace(second=10))
+    W.tick(rec(tag, "Neha", "how are you", MS0 + 1000), T0.replace(second=15))
+    assert sent == [("+919000000002", "all good, you? 🙂")]     # no mute: the chat goes on
 
 
 def test_inbox_logs_with_autoreply_off_and_digest_marks_read(env):
