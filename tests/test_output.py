@@ -59,3 +59,11 @@ def test_untrusted_notice_survives_shaping():
     marked = guard._mark_untrusted("read_file", "hello", "remote")
     text = output.shape_result("read_file", marked, 1000, 0)
     assert guard.UNTRUSTED_NOTE in text and "hello" in text
+
+
+def test_memory_graph_is_never_cut():
+    # The phone's mind map parses this JSON: a cut would break it ("couldn't load").
+    big = {"nodes": [{"id": f"semantic/topics/t{i}", "title": "x" * 50} for i in range(500)], "edges": []}
+    out = output.shape_result("memory_graph", big, limit=1000, log_over=0)
+    assert json.loads(out)["nodes"][-1]["id"] == "semantic/topics/t499"
+    assert "[cut:" in output.shape_result("memory_list", big, limit=1000, log_over=0)

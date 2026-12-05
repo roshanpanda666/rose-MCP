@@ -8,6 +8,7 @@ const SHOW_LAST = 80;
 const SUGGEST = ["What's on my screen?", "Give me my standup", "What did I work on today?", "Play some music", "Open the rose project"];
 
 let busy = false, settings = {}, cur = null, tools = new Map(), lastSent = "", lastSig = "", ctxStatus = "", toolNow = "";
+let photos = []; // camera button: {name|null, url, busy} waiting to be sent (refreshSend reads it)
 let pttState = null, autoApprove = false;
 
 const hhmm = () => new Date().toTimeString().slice(0, 5);
@@ -47,6 +48,19 @@ function copyText(text, btn) {
 function addUser(text, opts = {}) {
   clearEmpty();
   const m = el("div", "msg user"), b = el("div", "bub", text), meta = el("div", "meta");
+  if (opts.images && opts.images.length) {
+    const box = el("div", "u-imgs");
+    m.append(box);
+    for (const src of opts.images.slice(0, 4)) {
+      window.rose.media(src).then((r) => {
+        if (!r || !r.ok) return;
+        const im = el("img"); im.src = r.data; im.alt = "photo you sent";
+        im.addEventListener("click", () => view(r.data));
+        box.append(im); stick();
+      });
+    }
+  }
+  if (!text) b.hidden = true;
   if (opts.voice) meta.append(el("span", "voice-tag", "🎙️"));
   if (opts.time) meta.append(el("span", "", opts.time));
   m.append(b, meta); log.append(m); stick(true);
@@ -189,7 +203,7 @@ async function loadHistory(force = false) {
   const shown = items.slice(-SHOW_LAST);
   if (items.length > shown.length) addNote(`${items.length - shown.length} earlier messages`, "sep");
   for (const it of shown) {
-    if (it.type === "user") addUser(it.text);
+    if (it.type === "user") addUser(it.text, { images: it.images });
     else if (it.type === "assistant") addRose(it.text);
     else if (it.type === "tool") { const c = toolCard({ name: it.name, args: it.args }); finishTool(c, { ...it, approval_url: it.ok == null ? it.approval_url : null }); }
   }
@@ -210,7 +224,7 @@ function setBusy(b) {
   refreshSend();
   updateStatus();
 }
-function refreshSend() { sendBtn.disabled = !busy && !input.value.trim(); }
+function refreshSend() { sendBtn.disabled = !busy && !input.value.trim() && !photos.some((p) => p.name); }
 
 function updateStatus() {
   let s = ctxStatus || "here with you";
@@ -251,7 +265,7 @@ function closeText() {
   }
 }
 
-window.rose.onUserMsg(({ text, voice }) => { addUser(text, { voice, time: hhmm() }); });
+window.rose.onUserMsg(({ text, voice, images }) => { addUser(text, { voice, images, time: hhmm() }); });
 window.rose.onTurn(({ busy: b }) => {
   if (b) {
     cur = { msg: null, text: "", typing: typingEl() };
@@ -289,15 +303,71 @@ window.rose.onChatEv((ev) => {
   }
 });
 
+// ---------------- photos (camera button, paste, drop) ----------------
+// Shrunk here (max 1600 px JPEG), uploaded at once through main (which holds the token); sent by name.
+const MAX_PHOTOS = 4;
+const attachStrip = document.getElementById("attachStrip");
+const photoInput = document.getElementById("photoInput");
+async function shrinkPhoto(file, maxSide = 1600) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise((ok, bad) => c.toBlob((b) => (b ? ok(b) : bad(new Error("Couldn't read that image."))), "image/jpeg", 0.85));
+}
+function drawPhotos() {
+  attachStrip.replaceChildren();
+  attachStrip.hidden = !photos.length;
+  for (const p of photos) {
+    const t = el("div", "a-thumb" + (p.busy ? " busy" : "")), im = el("img"), x = el("button", "a-x", "✕");
+    im.src = p.url; im.alt = "photo to send"; x.title = "Remove";
+    x.addEventListener("click", () => { photos = photos.filter((o) => o !== p); URL.revokeObjectURL(p.url); drawPhotos(); });
+    t.append(im, x); attachStrip.append(t);
+  }
+  refreshSend();
+}
+async function addPhotos(files) {
+  const list = [...files].filter((f) => f.type.startsWith("image/"));
+  if (photos.length + list.length > MAX_PHOTOS) addNote(`Up to ${MAX_PHOTOS} photos per message.`);
+  for (const f of list.slice(0, MAX_PHOTOS - photos.length)) {
+    let blob;
+    try { blob = await shrinkPhoto(f); } catch (e) { addRose(e.message, { err: true }); continue; }
+    const p = { name: null, url: URL.createObjectURL(blob), busy: true };
+    photos.push(p); drawPhotos();
+    const r = await window.rose.uploadImage(new Uint8Array(await blob.arrayBuffer()));
+    if (r && r.ok && r.data && r.data.name) p.name = r.data.name;
+    else { photos = photos.filter((o) => o !== p); addRose("Photo upload failed: " + ((r && r.error) || "unknown error"), { err: true }); }
+    p.busy = false; drawPhotos();
+  }
+}
+document.getElementById("camBtn").addEventListener("click", () => {
+  if (photos.length >= MAX_PHOTOS) addNote(`Up to ${MAX_PHOTOS} photos per message.`); else photoInput.click();
+});
+photoInput.addEventListener("change", () => { const f = [...photoInput.files]; photoInput.value = ""; if (f.length) addPhotos(f); });
+input.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  if (files.length) { e.preventDefault(); addPhotos(files); }
+});
+document.addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
+document.addEventListener("drop", (e) => {
+  const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith("image/"));
+  if (files.length) { e.preventDefault(); addPhotos(files); }
+});
+
 // ---------------- sending ----------------
 async function send(text, voice = false) {
   text = String(text ?? input.value).trim();
-  if (!text || busy) return;
-  lastSent = text;
+  if (photos.some((p) => p.busy)) { addNote("The photo is still uploading…"); return; }
+  const names = photos.filter((p) => p.name).map((p) => p.name);
+  if ((!text && !names.length) || busy) return;
+  if (text) lastSent = text;
   if (text === input.value.trim()) { input.value = ""; autosize(); }
+  photos.forEach((p) => URL.revokeObjectURL(p.url));
+  photos = []; drawPhotos();
   refreshSend();
   window.rose.typing(false);
-  const r = await window.rose.send(text, voice);
+  const r = await window.rose.send(text, voice, names);
   if (r && r.ok === false && r.error) addRose(r.error, { err: true });
 }
 

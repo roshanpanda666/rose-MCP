@@ -688,12 +688,14 @@ function newChat() {
   showChat(true);
 }
 
-ipcMain.handle("chat:send", (_e, text, voice) => {
+const MEDIA_NAME = /^[\w-]{16,40}\.(?:jpg|png|webp|gif)$/;
+ipcMain.handle("chat:send", (_e, text, voice, images) => {
   text = String(text || "").trim().slice(0, 8000);
-  if (!text) return { ok: false };
+  const names = (Array.isArray(images) ? images : []).filter((n) => typeof n === "string" && MEDIA_NAME.test(n)).slice(0, 4);
+  if (!text && !names.length) return { ok: false };
   if (turn) return { ok: false, error: "Rose is still answering. Stop her first, or wait a moment." };
-  broadcast("user-msg", { text, voice: !!voice });
-  const body = { message: text, conversation_id: convId, continue_current: !convId && !fresh, client: "desktop" };
+  broadcast("user-msg", { text, voice: !!voice, images: names.map((n) => "/api/media/" + n) });
+  const body = { message: text, images: names, conversation_id: convId, continue_current: !convId && !fresh, client: "desktop" };
   return streamTurn("/api/chat", body);
 });
 
@@ -721,6 +723,23 @@ ipcMain.handle("chat:history", async () => {
   return c;
 });
 
+/** Camera button: a photo (JPEG bytes, shrunk in the chat window) for the next message. */
+ipcMain.handle("chat:image", async (_e, bytes) => {
+  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 8 * 1024 * 1024) return { ok: false, error: "Photo too big (max 8 MB)." };
+  try {
+    const res = await fetch(BASE + "/api/chat/image", {
+      method: "POST", body: Buffer.from(bytes),
+      headers: { "Content-Type": "image/jpeg", Authorization: "Bearer " + token() },
+      signal: AbortSignal.timeout(30000),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* not JSON */ }
+    if (!res.ok) return { ok: false, error: (data && (data.detail || data.error)) || `Server error ${res.status}` };
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: `Can't reach Rose at ${BASE} (${err.message}).` };
+  }
+});
 ipcMain.handle("chat:media", (_e, p) => (safePath(p, "/api/media/") ? api(p, { binary: true }) : { ok: false }));
 ipcMain.handle("chat:theme", () => api("/api/rose/theme"));
 ipcMain.handle("chat:new", () => { newChat(); return true; });

@@ -666,7 +666,7 @@ window.rose.onTurn(({ busy }) => {
 });
 window.rose.onUserMsg(({ text, voice: spoken }) => {
   voiceTurn = !!spoken;
-  restLine = "You: " + String(text || "").replace(/\s+/g, " ").slice(0, 120);
+  restLine = "You: " + (String(text || "") || "📷 photo").replace(/\s+/g, " ").slice(0, 120);
   if (bubbleKind !== "alert") hideBubble();
   earsFollow();
   if (LOVE.test(text)) S.loveAt = performance.now();

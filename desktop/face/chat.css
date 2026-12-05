@@ -166,3 +166,13 @@ textarea::placeholder { color: var(--faint); }
 .auto-bar { padding: 6px 12px; font-size: 12px; color: var(--fg); background: color-mix(in srgb, var(--warn) 14%, var(--panel)); border-bottom: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); }
 .auto-bar .link { margin-left: 6px; }
 .btn.auto { background: color-mix(in srgb, var(--warn) 22%, var(--panel-2)); color: var(--fg); }
+
+/* ---- photos: waiting to be sent (composer) and sent (bubbles) ---- */
+.attach-strip { display: flex; gap: 6px; padding: 0 2px 6px; overflow-x: auto; }
+.a-thumb { position: relative; flex: 0 0 auto; }
+.a-thumb img { width: 52px; height: 52px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; }
+.a-thumb.busy img { opacity: .45; }
+.a-x { position: absolute; top: -5px; right: -5px; width: 18px; height: 18px; border-radius: 50%; border: 0; font-size: 10px;
+  background: var(--panel-2); color: var(--fg); cursor: pointer; display: grid; place-items: center; }
+.u-imgs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-bottom: 4px; }
+.u-imgs img { max-width: 200px; max-height: 180px; border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in; object-fit: cover; }

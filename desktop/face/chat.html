@@ -40,8 +40,11 @@
   </div>
 
   <footer class="composer">
+    <div class="attach-strip" id="attachStrip" hidden></div>
+    <input type="file" id="photoInput" accept="image/*" multiple hidden>
     <div class="field">
       <textarea id="input" rows="1" placeholder="Message Rose…" spellcheck="true"></textarea>
+      <button class="ib cam" id="camBtn" title="Send a photo (or paste / drop one)"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
       <button class="ib mic" id="micBtn" title="Talk (push-to-talk)"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <button class="send" id="sendBtn" title="Send (Enter)" disabled><svg class="i-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/></svg><svg class="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
     </div>

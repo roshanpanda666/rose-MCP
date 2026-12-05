@@ -29,6 +29,9 @@ from rose.config import LOG_DIR, load_config
 
 # Tools whose text output is payload: whitespace is meaningful, so it isn't normalized (only capped).
 VERBATIM = {"read_file", "clipboard_read", "run_command", "bridge_read"}
+# Structured data for app views (the phone's mind map), not for reading: cut JSON is useless there, so no cap.
+# The tool keeps its own size bound (memory_graph: at most 600 nodes, default 60).
+UNCAPPED = {"memory_graph"}
 _BLANKS = re.compile(r"\n{3,}")
 _TRAIL = re.compile(r"[ \t]+\n")
 
@@ -82,6 +85,8 @@ def _log_size(name: str, chars: int, truncated: bool) -> None:
 def shape_result(name: str, result: Any, limit: int, log_over: int) -> Any:
     """Turn one tool result into compact text (or [text, media...] when media is present)."""
     verbatim = name in VERBATIM
+    if name in UNCAPPED:
+        limit = 0
     if isinstance(result, list) and any(_is_media(x) for x in result):
         parts, budget, raw_chars, truncated = [], limit, 0, False
         for x in result:

@@ -25,7 +25,7 @@ from mcp.types import ToolAnnotations  # noqa: E402
 
 from rose import agenda, failures, guard, maintenance, metrics, output, profiles  # noqa: E402
 from rose import push as pushmod  # noqa: E402
-from rose import activity, mind, triggers, watch  # noqa: E402
+from rose import activity, mind, triggers, watch, whatsapp_autoreply  # noqa: E402
 from rose.common import logged  # noqa: E402
 from rose.config import load_config  # noqa: E402
 from rose.tools import (  # noqa: E402
@@ -266,6 +266,7 @@ def _core_tools() -> list[tuple[Callable, ToolAnnotations]]:
         (activity.activity_today, READ_ONLY),
         (activity.standup, READ_ONLY),
         (triggers.list_triggers, READ_ONLY),
+        (whatsapp_autoreply.whatsapp_autoreply, READ_ONLY),
         (memory.memory_save, WRITES),
         (memory.memory_search, READ_ONLY),
         (memory.memory_list, READ_ONLY),

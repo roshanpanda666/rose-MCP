@@ -1,0 +1,121 @@
+"""WhatsApp auto-reply: notification parsing, rule matching, safety gates (off, dry run, groups, cooldown, cap)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+
+from rose import whatsapp_autoreply as W
+
+T0 = datetime(2026, 12, 5, 10, 0)
+MS0 = int(T0.timestamp() * 1000)
+
+
+def rec(tag, title, text, when, flags="AUTO_CANCEL", group=None):
+    lines = [f"  NotificationRecord(0x0a1b2c3d: pkg=com.whatsapp user=UserHandle{{0}} id=1 tag={tag} importance=4 "
+             f"key=0|com.whatsapp|1|{tag}|10234: Notification(channel=msg)",
+             f"    when={when}", f"    flags={flags}",
+             f"      android.title=String ({title})", f"      android.text=String ({text})"]
+    if group is not None:
+        lines.append(f"      android.isGroupConversation=Boolean ({str(group).lower()})")
+    return "\n".join(lines)
+
+
+OTHER = "  NotificationRecord(0x0fff: pkg=com.google.android.gm user=UserHandle{0} id=2 tag=null key=0|gm|2|null|1\n" \
+        "      android.title=String (Inbox)\n      android.text=String (hi)"
+
+
+def test_parse_marks_people_groups_summary_unknown():
+    dump = "\n".join([
+        OTHER,
+        rec("919000000002@s.whatsapp.net", "Mom", "where are you", MS0),
+        rec("1203630@g.us", "Family: Dad", "dinner?", MS0),
+        rec("null", "WhatsApp", "5 messages from 3 chats", MS0, flags="GROUP_SUMMARY"),
+        rec("447700900123@s.whatsapp.net", "+44 7700 900123", "hello", MS0),
+    ])
+    mom, fam, summ, unk = W.parse(dump)
+    assert (mom["title"], mom["number"], mom["group"], mom["unknown"]) == ("Mom", "+919000000002", False, False)
+    assert fam["group"] and summ["summary"] and unk["unknown"]
+
+
+RULES = [
+    {"name": "mom", "from": "Mom", "match": "where|call", "reply": "Driving, call you soon."},
+    {"name": "night", "from": "*", "hours": "22:00-07:00", "reply": "Asleep, will reply in the morning."},
+]
+
+
+def msg(title="Mom", text="where are you", **k):
+    return {"title": title, "text": text, "number": "", "group": False, "summary": False, "unknown": False, **k}
+
+
+def test_rules_match_sender_text_hours():
+    rs, bad = W.rules({"whatsapp_autoreply_rules": RULES})
+    assert not bad
+    assert W.match(msg(), rs, T0)["name"] == "mom"
+    assert W.match(msg(text="hi"), rs, T0) is None                       # no keyword, daytime
+    assert W.match(msg(text="hi"), rs, T0.replace(hour=23))["name"] == "night"  # wraps midnight
+    assert W.match(msg(title="Raj", text="hi"), rs, T0.replace(hour=3))["name"] == "night"
+    assert W.match(msg(group=True), rs, T0) is None
+    assert W.match(msg(title="+44 7700 900123", unknown=True), rs, T0.replace(hour=23)) is None
+
+
+def test_bad_rules_reported():
+    rs, bad = W.rules({"whatsapp_autoreply_rules": [{"from": "Mom"}, {"reply": "x", "hours": "9-5"},
+                                                    {"reply": "x", "match": "("}, {"reply": "ok"}]})
+    assert len(rs) == 1 and len(bad) == 3
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    cfg = {"whatsapp_autoreply_enabled": True, "whatsapp_autoreply_dry_run": False,
+           "whatsapp_autoreply_max_per_hour": 10, "whatsapp_autoreply_rules": RULES}
+    monkeypatch.setattr(W, "load_config", lambda: dict(cfg))
+    monkeypatch.setattr(W, "STATE_PATH", tmp_path / "wa.json")
+    monkeypatch.setattr(W, "_started_ms", 0)
+    monkeypatch.setattr(W, "_seen", set())
+    monkeypatch.setattr(W, "_phone_busy", lambda: "")
+    from rose import guard, push
+    monkeypatch.setattr(guard, "lockdown", lambda: False)
+    pushed, sent = [], []
+    monkeypatch.setattr(push, "push", lambda *a, **k: pushed.append(a))
+    monkeypatch.setattr(W, "_send", lambda m, r: sent.append((m["number"] or m["title"], r)))
+    return cfg, pushed, sent
+
+
+def test_first_look_is_backlog_then_replies_once_with_cooldown(env):
+    cfg, pushed, sent = env
+    old = rec("919000000002@s.whatsapp.net", "Mom", "where are you", MS0 - 60_000)
+    assert W.tick(old, T0) == []                       # startup: nothing answered
+    new = rec("919000000002@s.whatsapp.net", "Mom", "where are you??", MS0 + 1000)
+    assert W.tick(new, T0)[0]["outcome"] == "sent"
+    assert sent == [("+919000000002", "Driving, call you soon.")]
+    assert W.tick(new, T0) == []                       # same notification: not again
+    newer = rec("919000000002@s.whatsapp.net", "Mom", "call me", MS0 + 5000)
+    assert W.tick(newer, T0) == []                     # cooldown
+    assert len(sent) == 1
+
+
+def test_dry_run_and_off_send_nothing(env):
+    cfg, pushed, sent = env
+    W.tick("", T0)
+    cfg["whatsapp_autoreply_dry_run"] = True
+    out = W.tick(rec("919000000002@s.whatsapp.net", "Mom", "where", MS0 + 1000), T0)
+    assert out[0]["outcome"] == "dry_run" and not sent and "dry run" in pushed[-1][0]
+    cfg["whatsapp_autoreply_enabled"] = False
+    assert W.tick(rec("919000000002@s.whatsapp.net", "Mom", "call", MS0 + 9000), T0) == []
+
+
+def test_hourly_cap(env):
+    cfg, pushed, sent = env
+    cfg["whatsapp_autoreply_max_per_hour"] = 2
+    W.tick("", T0)
+    night = T0.replace(hour=23)
+    dump = "\n".join(rec(f"91900000001{i}@s.whatsapp.net", f"Friend {i}", "hi", MS0 + i) for i in range(4))
+    W.tick(dump, night)
+    assert len(sent) == 2
+
+
+def test_tool_test_action(env):
+    assert W.whatsapp_autoreply("test", sender="Mom", text="where are you")["rule"] == "mom"
+    assert W.whatsapp_autoreply("test", sender="+44 7700 900123", text="hi")["would_reply"] is False

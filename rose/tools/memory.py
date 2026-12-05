@@ -174,8 +174,9 @@ def memory_recall(query: str, limit: int = 8) -> dict:
     return mind.recall(query, client=who, limit=max(1, min(int(limit), 20)))
 
 
-def memory_graph(layer: Literal["", "working", "episodic", "semantic", "procedural"] = "", limit: int = 300) -> dict:
-    """Rose's memory map: nodes (by layer) and weighted links, for a graph view."""
+def memory_graph(layer: Literal["", "working", "episodic", "semantic", "procedural"] = "", limit: int = 60) -> dict:
+    """Rose's memory map: nodes (by layer) and weighted links, for a graph view (apps ask up to 600 nodes; in
+    chat prefer memory_recall)."""
     from rose import mind
     return mind.graph(layer=layer, limit=max(10, min(int(limit), 600)))
 

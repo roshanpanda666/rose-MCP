@@ -416,6 +416,8 @@ def _watching() -> list[str]:
         trig = triggers._triggers()
     except Exception:
         trig = []
+    if cfg.get("whatsapp_autoreply_enabled", False):
+        out.append("WhatsApp auto-reply" + (" (dry run)" if cfg.get("whatsapp_autoreply_dry_run", True) else ""))
     if trig:
         out.append("context triggers: " + ", ".join(f"{t['when']} -> {t['routine']}" for t in trig))
     return out
@@ -507,6 +509,8 @@ def run() -> int:
     threading.Thread(target=fingerprint.lock_loop, daemon=True, name="fp-lock").start()
     from rose.tools import clipboard
     threading.Thread(target=clipboard.history_loop, daemon=True, name="clipboard-history").start()
+    from rose import whatsapp_autoreply  # idle unless whatsapp_autoreply_enabled
+    threading.Thread(target=whatsapp_autoreply.loop, daemon=True, name="wa-autoreply").start()
     while True:
         try:
             if not load_config().get("watch_enabled", True):

@@ -14,7 +14,8 @@ contextBridge.exposeInMainWorld("rose", {
   ears: (m) => ipcRenderer.send("face:ears", m),
   toggle: (what) => ipcRenderer.send("face:toggle", what),  // the buttons beside her: "mute" or "mic"  // the mic while she talks (talking over her)
   // chat
-  send: (text, voice) => ipcRenderer.invoke("chat:send", text, voice),
+  send: (text, voice, images) => ipcRenderer.invoke("chat:send", text, voice, images),
+  uploadImage: (bytes) => ipcRenderer.invoke("chat:image", bytes),  // JPEG bytes -> {ok, data: {name}}
   approve: (callId, ok) => ipcRenderer.invoke("chat:approve", callId, ok),
   stop: () => ipcRenderer.invoke("chat:stop"),
   setAuto: (on) => ipcRenderer.invoke("chat:auto", on),   // auto-approve Rose's waiting calls in this chat

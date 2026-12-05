@@ -1,0 +1,363 @@
+"""WhatsApp auto-reply: watch the phone's WhatsApp notifications and answer them by rules from config.toml.
+
+How it works (no extra phone app, only ADB, which ROSE already has):
+
+* every `whatsapp_autoreply_poll_seconds` rose-watch reads `dumpsys notification --noredact` and keeps the
+  com.whatsapp records: chat name (android.title), last message (android.text / bigText), post time (when=),
+  the notification tag (WhatsApp tags a chat's notification with its JID: <number>@s.whatsapp.net for a person,
+  <id>@g.us for a group) and flags (GROUP_SUMMARY = the "5 messages from 3 chats" roll-up);
+* a message counts as new if it was posted after the watcher started and its (key, when) pair wasn't seen;
+* the first rule that matches (sender, text, time of day) gives the reply; it is sent with
+  phone_actions.phone_message, which reads the text back before and after tapping Send.
+
+Safety, because this sends messages without asking each time:
+
+* off by default, and dry_run by default (pushes "would reply ..." instead of sending);
+* switched on only in config.toml: there is no tool to turn it on, so no chat or remote client can;
+* replies are fixed texts from the rules: nothing from the incoming message is ever copied into a reply;
+* never replies to groups, the summary notification, or unknown numbers unless a rule says include_unknown;
+* per-chat cooldown (rule cooldown_minutes) and a global cap (whatsapp_autoreply_max_per_hour);
+* skipped while ROSE is in lockdown, while the phone is in a call, or while it is locked;
+* every decision is logged (events wa_autoreply_*), every send/dry-run is pushed to the user.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from datetime import datetime
+from typing import Literal
+
+from rose.common import ToolError, _log
+from rose.config import ROSE_HOME, load_config
+
+WA_PKG = "com.whatsapp"
+STATE_PATH = ROSE_HOME / "wa_autoreply.json"
+MAX_REPLY = 500
+DEFAULT_COOLDOWN_MIN = 60
+DEFAULT_MAX_PER_HOUR = 10
+DEFAULT_POLL_S = 15
+
+_RECORD = re.compile(r"NotificationRecord\(0x[0-9a-f]+: pkg=([\w.]+)(.*)")
+_FIELD = re.compile(r"android\.(title|text|bigText|isGroupConversation)=\w+ \((.*)\)\s*$")
+_TAG = re.compile(r"\btag=(\S+)")
+_KEY = re.compile(r"\bkey=(\S+?)(?::|\s|$)")
+_WHEN = re.compile(r"\bwhen=(\d{10,})")
+_FLAGS = re.compile(r"\bflags=([A-Z_|]+)")
+_HOURS = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
+_PHONEISH = re.compile(r"^[\d\s()+~-]{7,}$")
+
+_lock = threading.Lock()
+_seen: set[tuple[str, int]] = set()
+_started_ms = 0
+
+
+# ---------------- reading notifications ----------------
+
+def parse(dump: str) -> list[dict]:
+    """WhatsApp notification records from `dumpsys notification --noredact` output."""
+    out: list[dict] = []
+    cur: dict | None = None
+    for line in dump.splitlines():
+        if m := _RECORD.search(line):
+            cur = None
+            if m[1] != WA_PKG:
+                continue
+            rest = m[2]
+            tag = (_TAG.search(rest) or [None, ""])[1]
+            key = (_KEY.search(rest) or [None, ""])[1]
+            cur = {"key": key or tag, "tag": "" if tag == "null" else tag, "title": "", "text": "", "when": 0,
+                   "summary": False, "group": "@g.us" in tag or "@g.us" in key}
+            out.append(cur)
+            continue
+        if cur is None:
+            continue
+        if not cur["when"] and (m := _WHEN.search(line)):
+            cur["when"] = int(m[1])
+        if (m := _FLAGS.search(line)) and "GROUP_SUMMARY" in m[1].split("|"):
+            cur["summary"] = True
+        if m := _FIELD.search(line):
+            name, val = m[1], m[2]
+            if name == "isGroupConversation":
+                cur["group"] = cur["group"] or val.strip().lower() == "true"
+            elif name == "bigText":
+                cur["text"] = val[:1000]  # bigText holds the full message; text may be cut
+            elif name == "text" and not cur["text"]:
+                cur["text"] = val[:1000]
+            elif name == "title" and not cur["title"]:
+                cur["title"] = val[:200]
+    for r in out:
+        t = r["title"]
+        # WhatsApp group titles look like "Group: Sender" or "Group (3 messages): Sender"
+        if not r["group"] and ":" in t and not _PHONEISH.match(t):
+            r["group"] = True
+        if t.strip().lower() == "whatsapp":
+            r["summary"] = True
+        m = re.match(r"(\d{7,15})@s\.whatsapp\.net$", r["tag"])
+        r["number"] = "+" + m[1] if m else ""
+        r["unknown"] = bool(_PHONEISH.match(t))  # not a saved contact: WhatsApp shows the number as the title
+    return out
+
+
+# ---------------- rules ----------------
+
+def _parse_hours(s: str) -> tuple[int, int] | None:
+    m = _HOURS.match(s)
+    if not m:
+        raise ValueError(f"hours must look like 09:00-18:00, got {s!r}")
+    h1, m1, h2, m2 = map(int, m.groups())
+    if not (0 <= h1 <= 23 and 0 <= h2 <= 23 and 0 <= m1 <= 59 and 0 <= m2 <= 59):
+        raise ValueError(f"bad time in hours {s!r}")
+    return h1 * 60 + m1, h2 * 60 + m2
+
+
+def rules(cfg: dict | None = None) -> tuple[list[dict], list[str]]:
+    """(valid rules, problems) from config whatsapp_autoreply_rules."""
+    cfg = cfg if cfg is not None else load_config()
+    raw = cfg.get("whatsapp_autoreply_rules") or []
+    good, bad = [], []
+    for i, r in enumerate(raw if isinstance(raw, list) else []):
+        where = f"rule {i + 1}"
+        try:
+            if not isinstance(r, dict):
+                raise ValueError("must be a table like { from = \"Mom\", reply = \"...\" }")
+            reply = str(r.get("reply", "")).strip()
+            if not reply:
+                raise ValueError("needs reply")
+            if len(reply) > MAX_REPLY:
+                raise ValueError(f"reply longer than {MAX_REPLY} chars")
+            frm = r.get("from", "*")
+            senders = [s.strip() for s in (frm if isinstance(frm, list) else str(frm).split(",")) if str(s).strip()]
+            if not senders:
+                raise ValueError("from is empty (use \"*\" for any saved contact)")
+            pattern = str(r.get("match", "")).strip()
+            rx = re.compile(pattern, re.I) if pattern else None
+            hours = str(r.get("hours", "")).strip()
+            span = _parse_hours(hours) if hours else None
+            cooldown = int(r.get("cooldown_minutes", DEFAULT_COOLDOWN_MIN))
+            if cooldown < 1:
+                raise ValueError("cooldown_minutes must be at least 1")
+            good.append({"name": str(r.get("name", "")).strip() or where, "senders": senders, "match": rx,
+                         "hours": span, "reply": reply, "cooldown_minutes": cooldown,
+                         "include_unknown": bool(r.get("include_unknown", False))})
+        except (ValueError, TypeError, re.error) as e:
+            bad.append(f"{where}: {e}")
+    return good, bad
+
+
+def _digits(s: str) -> str:
+    return re.sub(r"\D", "", s)
+
+
+def _sender_ok(rule: dict, msg: dict) -> bool:
+    if msg["unknown"] and not rule["include_unknown"]:
+        return False
+    title = msg["title"].strip().casefold()
+    for s in rule["senders"]:
+        if s == "*":
+            return True
+        if s.casefold() == title:
+            return True
+        d = _digits(s)
+        if len(d) >= 7 and (d == _digits(msg["title"])[-len(d):] or (msg["number"] and msg["number"].endswith(d))):
+            return True
+    return False
+
+
+def _in_hours(span: tuple[int, int] | None, now: datetime) -> bool:
+    if span is None:
+        return True
+    a, b = span
+    t = now.hour * 60 + now.minute
+    return a <= t < b if a <= b else (t >= a or t < b)  # a > b wraps midnight, e.g. 22:00-07:00
+
+
+def match(msg: dict, rule_list: list[dict], now: datetime) -> dict | None:
+    """First rule that answers this message, or None."""
+    if msg["group"] or msg["summary"]:
+        return None
+    for r in rule_list:
+        if _sender_ok(r, msg) and _in_hours(r["hours"], now) and (r["match"] is None or r["match"].search(msg["text"])):
+            return r
+    return None
+
+
+# ---------------- state ----------------
+
+def _load() -> dict:
+    try:
+        return json.loads(STATE_PATH.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(st: dict) -> None:
+    tmp = STATE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, indent=2))
+    tmp.replace(STATE_PATH)
+
+
+def _chat_id(msg: dict) -> str:
+    return msg["number"] or msg["title"].strip().casefold()
+
+
+def _allowed(st: dict, msg: dict, rule: dict, cap: int, now: float) -> str:
+    """'' if a reply may go now, else why not."""
+    last = st.get("last_reply", {}).get(_chat_id(msg))
+    if last and now - last < rule["cooldown_minutes"] * 60:
+        return "cooldown"
+    recent = [t for t in st.get("sent_times", []) if now - t < 3600]
+    if len(recent) >= cap:
+        return "hourly_cap"
+    return ""
+
+
+def _record(st: dict, msg: dict, rule: dict, now: float, outcome: str) -> None:
+    st.setdefault("last_reply", {})[_chat_id(msg)] = now
+    st["sent_times"] = [t for t in st.get("sent_times", []) if now - t < 3600] + [now]
+    hist = st.setdefault("history", [])
+    hist.append({"at": datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"), "to": msg["title"],
+                 "rule": rule["name"], "outcome": outcome})
+    del hist[:-50]
+
+
+# ---------------- the watcher ----------------
+
+def _phone_busy() -> str:
+    try:
+        from rose.tools.phone_control import _call_state
+        return "in_call" if _call_state() in ("ringing", "in call") else ""
+    except Exception:
+        return ""
+
+
+def _send(msg: dict, reply: str) -> str:
+    from rose.tools import phone
+    from rose.tools.phone_actions import phone_message
+    who = msg["number"] or msg["title"]
+    try:
+        res = phone_message(who, reply, app="whatsapp", confirm=True)
+    finally:
+        try:
+            phone._shell("input", "keyevent", "KEYCODE_HOME")  # don't leave the chat open on screen
+        except Exception:
+            pass
+    return res
+
+
+def tick(dump: str | None = None, now: datetime | None = None) -> list[dict]:
+    """One check. Returns what it did ([{to, rule, outcome}]). `dump`/`now` are for tests."""
+    global _started_ms
+    cfg = load_config()
+    if not cfg.get("whatsapp_autoreply_enabled", False):
+        return []
+    from rose import guard
+    if guard.lockdown():
+        return []
+    rule_list, problems = rules(cfg)
+    if problems:
+        _log({"event": "wa_autoreply_bad_rules", "problems": problems[:5]})
+    if not rule_list:
+        return []
+    now = now or datetime.now()
+    now_ms = int(now.timestamp() * 1000)
+    if dump is None:
+        from rose.tools import phone
+        dump = phone._adb("shell", "dumpsys notification --noredact", timeout=25)
+    msgs = parse(dump)
+    dry = bool(cfg.get("whatsapp_autoreply_dry_run", True))
+    cap = int(cfg.get("whatsapp_autoreply_max_per_hour", DEFAULT_MAX_PER_HOUR))
+    done = []
+    from rose.push import push
+    with _lock:
+        if not _started_ms:  # first look: everything already on the phone is old
+            _started_ms = now_ms
+            _seen.update((m["key"], m["when"]) for m in msgs)
+            return []
+        st = _load()
+        for m in msgs:
+            ident = (m["key"], m["when"])
+            if ident in _seen or (m["when"] and m["when"] < _started_ms):
+                continue
+            _seen.add(ident)
+            rule = match(m, rule_list, now)
+            if rule is None:
+                continue
+            why = _allowed(st, m, rule, cap, now.timestamp()) or _phone_busy()
+            if why:
+                _log({"event": "wa_autoreply_skipped", "to": m["title"], "rule": rule["name"], "why": why})
+                continue
+            if dry:
+                outcome = "dry_run"
+                push("WhatsApp auto-reply (dry run)", f"Would reply to {m['title']} (rule {rule['name']}): "
+                     f"\"{rule['reply'][:120]}\"", tags="speech_balloon")
+            else:
+                try:
+                    _send(m, rule["reply"])
+                    outcome = "sent"
+                    push("WhatsApp auto-reply sent", f"To {m['title']} (rule {rule['name']}): "
+                         f"\"{rule['reply'][:120]}\"", tags="speech_balloon")
+                except ToolError as e:
+                    outcome = "failed"
+                    push("WhatsApp auto-reply failed", f"To {m['title']}: {str(e)[:160]}", tags="warning")
+            _record(st, m, rule, now.timestamp(), outcome)
+            _log({"event": f"wa_autoreply_{outcome}", "to": m["title"], "rule": rule["name"]})
+            done.append({"to": m["title"], "rule": rule["name"], "outcome": outcome})
+        _save(st)
+        if len(_seen) > 2000:  # forget pairs no longer on the phone
+            _seen.intersection_update((m["key"], m["when"]) for m in msgs)
+    return done
+
+
+def loop() -> None:
+    """rose-watch thread: poll while enabled (reads config every round, so edits apply without a restart)."""
+    global _started_ms
+    while True:
+        cfg = load_config()
+        on = cfg.get("watch_enabled", True) and cfg.get("whatsapp_autoreply_enabled", False)
+        if on:
+            try:
+                tick()
+            except Exception as e:
+                _log({"event": "watch_error", "watcher": "wa_autoreply", "error": f"{type(e).__name__}: {e}"})
+        else:
+            with _lock:  # switched off: when it comes back on, start fresh (don't answer the backlog)
+                _started_ms = 0
+                _seen.clear()
+        time.sleep(max(5, int(cfg.get("whatsapp_autoreply_poll_seconds", DEFAULT_POLL_S))))
+
+
+# ---------------- tool ----------------
+
+def whatsapp_autoreply(action: Literal["status", "test"] = "status", sender: str = "", text: str = "") -> dict:
+    """WhatsApp auto-reply, read-only. status: on/off, dry run, rules, problems, recent replies. test: which
+    rule would answer `sender` saying `text` now (sends nothing). Set only in config.toml, never from chat."""
+    cfg = load_config()
+    rule_list, problems = rules(cfg)
+    if action == "test":
+        if not sender.strip():
+            raise ToolError("Give sender (a contact name as WhatsApp shows it, or a number).")
+        msg = {"title": sender.strip(), "text": text, "number": "", "group": False, "summary": False,
+               "unknown": bool(_PHONEISH.match(sender.strip()))}
+        r = match(msg, rule_list, datetime.now())
+        return {"would_reply": bool(r), "rule": r["name"] if r else None, "reply": r["reply"] if r else None,
+                "note": "Groups and unknown numbers (unless include_unknown) never get replies."}
+    st = _load()
+    return {"enabled": bool(cfg.get("whatsapp_autoreply_enabled", False)),
+            "dry_run": bool(cfg.get("whatsapp_autoreply_dry_run", True)),
+            "max_per_hour": int(cfg.get("whatsapp_autoreply_max_per_hour", DEFAULT_MAX_PER_HOUR)),
+            "rules": [{"name": r["name"], "from": r["senders"], "match": r["match"].pattern if r["match"] else "",
+                       "hours": cfg_hours(r["hours"]), "reply": r["reply"],
+                       "cooldown_minutes": r["cooldown_minutes"], "include_unknown": r["include_unknown"]}
+                      for r in rule_list],
+            "problems": problems,
+            "recent": st.get("history", [])[-10:]}
+
+
+def cfg_hours(span: tuple[int, int] | None) -> str:
+    if span is None:
+        return ""
+    a, b = span
+    return f"{a // 60:02d}:{a % 60:02d}-{b // 60:02d}:{b % 60:02d}"
