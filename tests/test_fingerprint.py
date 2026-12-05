@@ -575,16 +575,17 @@ def test_app_cannot_approve_in_lost_mode(appmode):
         fp.approve_device(aid, appmode["app"].sign(aid, challenge="x"))
 
 
-def test_push_opens_browser_page_app_is_an_option(appmode, monkeypatch):
+def test_push_opens_app_when_registered(appmode, monkeypatch):
     import rose.push
     sent = []
     monkeypatch.setattr(rose.push, "push", lambda title, message="", **k: sent.append(k))
     res = guard.guarded("read_file", lambda path="x": "text", read_only=True)()
     k = sent[-1]
-    assert k["url"] == f"https://rose.example.test/rose/approve?id={res['approval_id']}"  # tap: the public page
-    assert k["actions"][0]["url"] == k["url"] and k["actions"][0]["label"] == "Approve in browser"
-    assert k["actions"][1]["url"].startswith("rosevoice://approve?u=https%3A%2F%2Frose.example.test%2Frose%2Fapprove%3Fid%3D")
-    assert k["approve_url"] == k["url"]  # rides on the desktop notification to the phone app
+    public = f"https://rose.example.test/rose/approve?id={res['approval_id']}"
+    assert k["url"].startswith("rosevoice://approve?u=https%3A%2F%2Frose.example.test%2Frose%2Fapprove%3Fid%3D")
+    assert k["actions"][0]["url"] == k["url"] and k["actions"][0]["label"].startswith("Approve")
+    assert k["actions"][1]["url"] == public
+    assert k["approve_url"] == public  # rides on the desktop notification to the phone app
     assert res["approval_url"].startswith("http://127.0.0.1:")  # a non-app client gets the laptop page
 
 
