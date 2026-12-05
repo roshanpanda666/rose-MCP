@@ -797,7 +797,7 @@ def _send(msg: dict, reply: str) -> str:
         raise ToolError("Reply is empty or too long.")
     name, number = A._resolve(msg["number"] or msg["title"])
     try:
-        res = A._send_message(name, number, reply, "whatsapp", check_sent=False)  # read back before Send stays
+        res = A._send_message(name, number, reply, "whatsapp", check_sent=False)
     finally:
         try:
             phone._shell("input", "keyevent", "KEYCODE_HOME")  # don't leave the chat open on screen

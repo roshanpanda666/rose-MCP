@@ -266,19 +266,17 @@ def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool =
 
 
 def _send_message(name: str, number: str, message: str, app: str, check_sent: bool = True) -> str:
-    """Open the chat with the text, tap Send. check_sent=False (WhatsApp auto-reply) skips the
-    after-send check: each screen read costs ~3 s, and the text was already checked before Send."""
+    """Open the chat with the text, tap Send. check_sent=False (WhatsApp auto-reply) skips
+    note_sent (the auto-reply logs its own reply). No read-back and no after-send wait."""
     _awake()
     if app == "whatsapp":
         url = f"https://api.whatsapp.com/send?phone={number.lstrip('+')}&text={quote(message, safe='')}"
         phone._shell("am", "start", "-a", "android.intent.action.VIEW", "-d", url, "-p", "com.whatsapp")
         ids, descs = ("send",), ("send",)
-        box_ids = ("entry",)
     else:
         phone._shell("am", "start", "-a", "android.intent.action.SENDTO", "-d", f"smsto:{number}",
                      "--es", "sms_body", message)
         ids, descs = ("compose_message_send_button", "send_message_button_icon"), ("send sms", "send message", "send")
-        box_ids = ("compose_message_text",)
 
     def ready(nodes):
         if any("isn't on whatsapp" in (n["text"] or "").lower() or "not on whatsapp" in (n["text"] or "").lower()
@@ -295,18 +293,7 @@ def _send_message(name: str, number: str, message: str, app: str, check_sent: bo
         raise ToolError(f"The {app} chat with {name} didn't open with a Send button. Nothing was sent; check the phone.")
     send, _nodes = got
     _tap(send)  # no read-back before Send (user's choice, 2026-12-06): it blocked sends during calls
-    if not check_sent:
-        return f"Sent to {name} ({number}) on {app}: \"{message[:120]}\"."
-
-    def sent(nodes):
-        b = next((n for n in nodes if n["id"].rsplit("/", 1)[-1] in box_ids or n["cls"] == "EditText"), None)
-        empty = b is None or not b["text"].strip() or b["text"].strip() != message.strip()
-        return empty and any(message.strip()[:60] in (n["text"] or "") for n in nodes)
-
-    if app == "whatsapp":  # the user's own message: Rose's WhatsApp inbox and auto-reply should know it
+    if app == "whatsapp" and check_sent:  # the user's own message: Rose's WhatsApp inbox and auto-reply should know it
         from rose import whatsapp_autoreply
         whatsapp_autoreply.note_sent(name, number, message)
-    if _wait_ui(sent, 6):
-        return f"Sent to {name} ({number}) on {app}: \"{message[:120]}\"."
-    return (f"Tapped Send for {name} ({number}) on {app}, but couldn't see the message in the chat yet. "
-            "Check the phone.")
+    return f"Sent to {name} ({number}) on {app}: \"{message[:120]}\"."  # no after-send wait (user's choice)
