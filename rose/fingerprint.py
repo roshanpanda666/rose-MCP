@@ -651,10 +651,11 @@ def _new_approval(name: str, args: dict, who: str, fresh: bool, lost: bool = Fal
     try:  # only the tool name and caller; the details stay behind the link
         app = not lost and has_app_key()  # tap -> the Rose app's fingerprint prompt; the page stays one button away
         pushmod.push("🔐 ROSE fingerprint needed" if not lost else "🔐 ROSE approval (lost-phone mode)",
-                     f"{who} wants to run {name}. " + ("Tap and touch the sensor." if app else "Tap to review."),
-                     url=app_link("approve", u=url) if app else url, priority="high", tags="lock", desktop=True,
-                     actions=[{"action": "view", "label": "Approve 🔑", "url": app_link("approve", u=url), "clear": True},
-                              {"action": "view", "label": "Open page", "url": url, "clear": True}] if app else None,
+                     f"{who} wants to run {name}. " + "Tap to approve in the browser.",
+                     url=url, priority="high", tags="lock", desktop=True,  # tap: the page, in the browser
+                     actions=[{"action": "view", "label": "Approve in browser", "url": url, "clear": True},
+                              {"action": "view", "label": "Rose app 🔑", "url": app_link("approve", u=url),
+                               "clear": True}] if app else None,
                      approve_url=url if app else "")
     except Exception:
         pass
