@@ -126,12 +126,42 @@ function finishTool(card, ev) {
     }
   }
   if (ev.approval_url) {
-    const box = el("div", "t-approve"), b = el("button", "btn primary", "Approve in browser ↗");
-    b.addEventListener("click", () => window.rose.open(ev.approval_url));
-    box.append(b); card.append(box);
+    // Approvals are made on the phone (fingerprint; ROSE pushed it there). The public link opens ngrok's warning
+    // page in a desktop browser (blank under Brave Shields), so the laptop button opens ROSE's own local page,
+    // whose "Phone dead or lost?" passphrase fallback works on the laptop.
+    const box = el("div", "t-approve"), note = el("span", "t-approve-note", "📱 Approve on your phone (fingerprint).");
+    const b = el("button", "btn ghost", "No phone? Approve on laptop ↗");
+    b.addEventListener("click", () => window.rose.open(ev.approval_url, { local: true }));
+    box.append(note, b); card.append(box);
     card.classList.add("pending");
   }
   stick();
+}
+
+// The phone is locked: a private PIN box. The PIN goes to rose-phone /api/phone/unlock (typed on the phone over
+// ADB, never stored), not into the chat; Rose never sees it. After it unlocks, Rose carries on.
+function pinCard(card) {
+  const box = el("form", "t-approve pin-box"), input = el("input", "pin-input");
+  Object.assign(input, { type: "password", inputMode: "numeric", autocomplete: "off", maxLength: 32, placeholder: "Phone PIN" });
+  const b = el("button", "btn primary", "Unlock"), msg = el("span", "t-approve-note", "Never saved; Rose doesn't see it.");
+  b.type = "submit";
+  box.append(input, b, msg);
+  card.append(box);
+  setTimeout(() => input.focus(), 50);
+  box.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pin = input.value;
+    if (!pin) return;
+    b.disabled = true; msg.textContent = "Unlocking…";
+    const r = await window.rose.unlockPhone(pin);
+    input.value = "";
+    b.disabled = false;
+    if (!r || !r.ok) { msg.textContent = (r && r.message) || "Couldn't unlock."; return; }
+    box.remove();
+    addNote("📱 " + (r.message || "Phone unlocked."));
+    for (let i = 0; i < 100 && busy; i++) await new Promise((res) => setTimeout(res, 300));
+    send("The phone is unlocked now, carry on.");
+  });
 }
 
 function pendingCard(ev) {
@@ -292,6 +322,7 @@ window.rose.onChatEv((ev) => {
     case "tool_result": {
       const c = tools.get(ev.id) || toolCard(ev);
       finishTool(c, ev);
+      if (ev.ok && ev.ui && ev.ui.action === "phone_pin") pinCard(c);
       toolNow = ""; updateStatus();
       break;
     }

@@ -78,10 +78,8 @@ def _awake() -> None:
     phone._shell("input", "keyevent", "KEYCODE_WAKEUP")
     out = phone._adb("shell", "dumpsys window | grep -iE 'mDreamingLockscreen|isKeyguardShowing|mShowingLockscreen'")
     if re.search(r"(isKeyguardShowing|mDreamingLockscreen|mShowingLockscreen)=true", out):
-        from rose.tools.phone_control import has_pin
-        raise ToolError("The phone is locked. Call phone_unlock (the user approves it), then try again."
-                        if has_pin() else "The phone is locked and no PIN is saved: the user can unlock it by hand, "
-                        "or save the PIN once with `rose phone-pin set` on the laptop so Rose can unlock it.")
+        raise ToolError("The phone is locked. In the Rose app call phone_unlock (it asks the user for the PIN "
+                        "privately; never ask for a PIN in chat), then try again. Otherwise the user unlocks it.")
 
 
 def phone_ui_list(filter: str = "") -> list[dict]:

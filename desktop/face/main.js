@@ -724,6 +724,20 @@ ipcMain.handle("chat:history", async () => {
 });
 
 /** Camera button: a photo (JPEG bytes, shrunk in the chat window) for the next message. */
+ipcMain.handle("phone:unlock", async (_e, pin) => {  // the PIN box: straight to rose-phone, never logged
+  if (typeof pin !== "string" || !pin || pin.length > 32) return { ok: false, message: "Type the phone PIN." };
+  try {
+    const res = await fetch(BASE + "/api/phone/unlock", {
+      method: "POST", body: JSON.stringify({ pin }),
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token() },
+      signal: AbortSignal.timeout(30000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok && !!data.ok, message: data.message || data.detail || `Server error ${res.status}` };
+  } catch (err) {
+    return { ok: false, message: "Couldn't reach the Rose server." };
+  }
+});
 ipcMain.handle("chat:image", async (_e, bytes) => {
   if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 8 * 1024 * 1024) return { ok: false, error: "Photo too big (max 8 MB)." };
   try {
@@ -747,7 +761,23 @@ ipcMain.handle("chat:hide", () => { chat?.hide(); return true; });
 ipcMain.handle("chat:ptt", () => { toHost("ptt"); return true; });
 ipcMain.handle("chat:speak", (_e, text) => { face?.webContents.send("speak", String(text || "")); return true; });
 ipcMain.handle("chat:hush", () => { face?.webContents.send("hush"); return true; });
-ipcMain.handle("chat:open", (_e, url) => { if (typeof url === "string" && /^https?:\/\//.test(url)) shell.openExternal(url); return true; });
+// {local: true}: a ROSE approval link, opened on ROSE's own laptop server instead of the public (ngrok) address.
+function roseLocalBase() {
+  try {
+    const m = fs.readFileSync(path.join(os.homedir(), ".config/rose/config.toml"), "utf8").match(/^\s*http_port\s*=\s*(\d+)/m);
+    return `http://127.0.0.1:${m ? m[1] : 8765}`;
+  } catch { return "http://127.0.0.1:8765"; }
+}
+ipcMain.handle("chat:open", (_e, url, opts) => {
+  if (typeof url !== "string" || !/^https?:\/\//.test(url)) return false;
+  if (opts && opts.local) {
+    const u = new URL(url);
+    if (u.pathname !== "/rose/approve") return false;
+    url = roseLocalBase() + u.pathname + u.search;
+  }
+  shell.openExternal(url);
+  return true;
+});
 ipcMain.handle("chat:typing", (_e, on) => { face?.webContents.send("typing", !!on); return true; });
 ipcMain.handle("chat:set", (_e, key, value) => {
   if (!["speak", "caveman"].includes(key)) return false;

@@ -471,7 +471,6 @@ _PHONE_CHECK = {"phone_call": "call", "phone_message": "message", "phone_lost_mo
                 "phone_speak": "hold_to_talk", "phone_photo": "lost_mode"}
 _MANUAL = {
     "power_control": "sleeps/restarts the laptop",
-    "phone_unlock": "types the saved phone PIN (needs approval)",
     "bluetooth_connect": "needs a paired device nearby",
     "git_commit": "creates a real commit", "project_run": "starts a project's task", "new_project": "creates a project in ~/0x",
     "hand_to_claude": "opens Claude Code and uses quota", "open_project": "opens VS Code windows",

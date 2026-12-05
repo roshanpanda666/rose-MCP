@@ -176,3 +176,7 @@ textarea::placeholder { color: var(--faint); }
   background: var(--panel-2); color: var(--fg); cursor: pointer; display: grid; place-items: center; }
 .u-imgs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-bottom: 4px; }
 .u-imgs img { max-width: 200px; max-height: 180px; border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in; object-fit: cover; }
+
+.pin-box { align-items: center; flex-wrap: wrap; }
+.pin-input { flex: 1; min-width: 120px; padding: 7px 10px; border-radius: 8px; border: 1px solid #8886; background: transparent; color: inherit; font: inherit; letter-spacing: 3px; }
+.t-approve-note { font-size: .82em; opacity: .75; align-self: center; }
