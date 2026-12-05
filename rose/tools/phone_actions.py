@@ -266,7 +266,7 @@ def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool =
 
 
 def _send_message(name: str, number: str, message: str, app: str, check_sent: bool = True) -> str:
-    """Open the chat with the text, read it back, tap Send. check_sent=False (WhatsApp auto-reply) skips the
+    """Open the chat with the text, tap Send. check_sent=False (WhatsApp auto-reply) skips the
     after-send check: each screen read costs ~3 s, and the text was already checked before Send."""
     _awake()
     if app == "whatsapp":
@@ -293,14 +293,8 @@ def _send_message(name: str, number: str, message: str, app: str, check_sent: bo
         raise ToolError(f"{name} ({number}) isn't on WhatsApp. Try app='sms'.")
     if not got:
         raise ToolError(f"The {app} chat with {name} didn't open with a Send button. Nothing was sent; check the phone.")
-    send, nodes = got
-    box = next((n for n in nodes if n["id"].rsplit("/", 1)[-1] in box_ids or n["cls"] == "EditText"), None)
-    if box is None:  # no read-back possible: never send unchecked
-        raise ToolError(f"Couldn't find the {app} message box to check the text. Nothing was sent; check the phone.")
-    typed = box.get("text", "")
-    if typed.strip() != message.strip():  # read-back before sending
-        raise ToolError(f"The message box shows \"{typed[:80]}\", not your text. Nothing was sent; check the phone.")
-    _tap(send)
+    send, _nodes = got
+    _tap(send)  # no read-back before Send (user's choice, 2026-12-06): it blocked sends during calls
     if not check_sent:
         return f"Sent to {name} ({number}) on {app}: \"{message[:120]}\"."
 

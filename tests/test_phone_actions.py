@@ -70,11 +70,11 @@ def test_whatsapp_sends_after_readback(ph, monkeypatch):
     assert ph[-1] == ("input", "tap", "1000", "2200")
 
 
-def test_whatsapp_refuses_when_box_differs(ph, monkeypatch):
-    monkeypatch.setattr(A, "_ui", lambda: _screen("something else"))
-    with pytest.raises(ToolError, match="Nothing was sent"):
-        A.phone_message("rahul sharma", "on my way", confirm=True)
-    assert not any(c[:2] == ("input", "tap") for c in ph)
+def test_whatsapp_sends_even_when_box_differs(ph, monkeypatch):
+    screens = iter([_screen(""), _screen("", sent=True)])  # box not filled yet (e.g. during a call)
+    monkeypatch.setattr(A, "_ui", lambda: next(screens))
+    assert "Sent to Rahul Sharma" in A.phone_message("rahul sharma", "on my way", confirm=True)
+    assert ph[-1] == ("input", "tap", "1000", "2200")
 
 
 def test_click_text_send_needs_confirm(ph, monkeypatch):
@@ -84,11 +84,10 @@ def test_click_text_send_needs_confirm(ph, monkeypatch):
     assert "Tapped 'Send'" in A.phone_click_text("send", confirm=True)
 
 
-def test_whatsapp_refuses_when_box_missing(ph, monkeypatch):
+def test_whatsapp_sends_when_box_missing(ph, monkeypatch):
     monkeypatch.setattr(A, "_ui", lambda: _screen("on my way")[1:])  # Send button but no message box
-    with pytest.raises(ToolError, match="Nothing was sent"):
-        A.phone_message("rahul sharma", "on my way", confirm=True)
-    assert not any(c[:2] == ("input", "tap") for c in ph)
+    A.phone_message("rahul sharma", "on my way", confirm=True)
+    assert ("input", "tap", "1000", "2200") in ph
 
 
 def test_click_text_and_list_refuse_when_locked(ph, monkeypatch):
