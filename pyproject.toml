@@ -2,6 +2,7 @@
 name = "rose"
 version = "0.3.0"
 description = "ROSE: a local MCP server that gives Claude tools to control this Linux machine"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "cryptography>=50.0.0",  # passkey (WebAuthn) signature checks for fingerprint approvals

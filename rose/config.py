@@ -90,7 +90,9 @@ DEFAULT_CONFIG = {
     "activity_keep_days": 90,
     "git_author_email": "",
     "context_triggers": [{"when": "monitor_connected", "routine": "work", "ask": True}],
-    "phone_app_url": "https://phone.example.ts.net",
+    "phone_app_url": "",
+    "owner_name": "",
+    "bridge_recipients": [],
     "whatsapp_autoreply_enabled": False,
     "whatsapp_autoreply_dry_run": True,
     "whatsapp_autoreply_max_per_hour": 10,
@@ -215,7 +217,9 @@ _COMMENTS = {
     "activity_keep_days": "Delete work-log files older than this",
     "git_author_email": "Email whose commits standup counts (empty = git config user.email)",
     "context_triggers": 'Run or offer routines on context changes. when: "monitor_connected" | "monitor_disconnected" | "wifi:<SSID>" | "app_opened:<name>"; ask=true pushes a confirm link to the phone app; optional cooldown_minutes (default 30)',
-    "phone_app_url": "Phone app base URL (trigger confirm links)",
+    "phone_app_url": 'Phone app base URL for trigger confirm links, e.g. "https://<machine>.<tailnet>.ts.net" ("" = no link)',
+    "bridge_recipients": "Extra names the dashboard can post to on the bridge, besides all, Forge and the signed-in clients' labels",
+    "owner_name": 'Your first name, used in WhatsApp auto-reply and texting-style prompts ("" = your login name, capitalized)',
     "whatsapp_autoreply_enabled": "Auto-reply to WhatsApp messages on the phone by whatsapp_autoreply_rules (rose-watch reads phone notifications over ADB). Off by default; only this file can turn it on",
     "whatsapp_autoreply_dry_run": "true = push what would be sent instead of sending",
     "whatsapp_autoreply_max_per_hour": "Most auto-replies sent in any hour, across all chats",
@@ -344,6 +348,26 @@ def update_settings(changes: dict) -> None:
     cfg.pop("public_url", None)
     cfg.update(changes)
     write_default_config(cfg)
+
+
+def owner_name() -> str:
+    """The owner's first name for prompts: config owner_name, else the login name capitalized."""
+    name = str(load_config().get("owner_name") or "").strip()
+    if not name:
+        import getpass
+        try:
+            name = getpass.getuser().strip().capitalize()
+        except Exception:
+            name = ""
+    return name or "the owner"
+
+
+def named(text: str) -> str:
+    """Fill the owner's name into a prompt: OWNER_NAME_UPPER and OWNER_NAME tokens."""
+    if "OWNER_NAME" not in text:
+        return text
+    n = owner_name()
+    return text.replace("OWNER_NAME_UPPER", n.upper()).replace("OWNER_NAME", n)
 
 
 def get_public_url() -> str:

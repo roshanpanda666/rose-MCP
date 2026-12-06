@@ -34,7 +34,7 @@ def test_vscode_folder():
 
 
 def test_project_of(act):
-    assert activity.project_of({"title": "roshan@debian: ~/0x/work/shop/src", "app": "x"}) == "shop"  # by name
+    assert activity.project_of({"title": "sam@laptop: ~/0x/work/shop/src", "app": "x"}) == "shop"  # by name
     assert activity.project_of({"title": "u@h: /home/u/0x/work/shop/src", "app": "x"}) == "shop"
     assert activity.project_of({"title": "Pull requests · me/rose-MCP - Brave", "app": "Brave"}) == "rose-MCP"
     assert activity.project_of({"title": "YouTube - Brave", "app": "Brave"}) == ""

@@ -15,7 +15,7 @@ def fresh_db(tmp_path, monkeypatch):
 
 
 def test_save_search_list_forget():
-    a = memory.memory_save("Roshan prefers dark mode in every app", tags="ui, Theme", kind="preference")
+    a = memory.memory_save("Sam prefers dark mode in every app", tags="ui, Theme", kind="preference")
     assert a["saved"] == "new" and a["tags"] == "ui,theme" and a["kind"] == "preference"
     memory.memory_save("The rose-phone backend runs on port 8790", kind="project")
     memory.memory_save("Buy coffee beans on Friday", kind="task")
@@ -36,14 +36,14 @@ def test_save_search_list_forget():
 
 
 def test_dedupe_identical_and_near_identical():
-    a = memory.memory_save("Roshan's favourite editor is VS Code.", tags="editor")
-    b = memory.memory_save("roshan's favourite editor is VS code", tags="tools")
+    a = memory.memory_save("Sam's favourite editor is VS Code.", tags="editor")
+    b = memory.memory_save("sam's favourite editor is VS code", tags="tools")
     assert b["saved"] == "updated existing" and b["id"] == a["id"] and b["tags"] == "editor,tools"
-    c = memory.memory_save("Roshan's favourite editor is VS Code!!", kind="preference")
+    c = memory.memory_save("Sam's favourite editor is VS Code!!", kind="preference")
     assert c["id"] == a["id"] and c["kind"] == "preference"
-    d = memory.memory_save("Roshans favourite editor is VS Code")  # one letter different: near-identical
+    d = memory.memory_save("Sams favourite editor is VS Code")  # one letter different: near-identical
     assert d["id"] == a["id"]
-    e = memory.memory_save("Roshan's favourite browser is Brave")
+    e = memory.memory_save("Sam's favourite browser is Brave")
     assert e["id"] != a["id"]
     assert len(memory.memory_list()) == 2
 

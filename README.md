@@ -172,7 +172,7 @@ Headless runs set `MCP_CONNECTION_NONBLOCKING=false`. Without it, the first turn
 - **Who can connect**: each client and token.
 - **This machine**: CPU, RAM, disk and battery.
 - **Recent activity**: who called which tool.
-- **Bridge**: the latest messages, with a box to post as Roshan.
+- **Bridge**: the latest messages, with a box to post as you (`owner_name` in config).
 
 ```sh
 uv tool install --force --python /usr/bin/python3 .   # system Python: its Tk renders fonts properly

@@ -8,3 +8,6 @@ __pycache__/
 # deepsec scan output
 security/findings/
 security/deepsec/node_modules/
+
+# private ops notes (kept in ~/rose/notes)
+MCP_REMOTE_REPORT.md

@@ -20,7 +20,7 @@ from rose.config import load_config
 from rose.push import push
 
 DEFAULT_TRIGGERS = [{"when": "monitor_connected", "routine": "work", "ask": True}]
-DEFAULT_PHONE_URL = "https://phone.example.ts.net"
+DEFAULT_PHONE_URL = ""  # set phone_app_url in config; "" = push without a confirm link
 DEFAULT_COOLDOWN_MIN = 30
 _WHEN = re.compile(r"^(monitor_connected|monitor_disconnected|wifi:.+|app_opened:.+)$")
 
@@ -133,8 +133,8 @@ def _fire(t: dict, reason: str) -> None:
         return
     if t["ask"]:
         base = str(load_config().get("phone_app_url", DEFAULT_PHONE_URL)).rstrip("/")
-        push(f"Start {name} mode?", f"{reason}. Tap to run routine '{name}'.", url=f"{base}/?do=routine:{name}",
-             tags="question")
+        push(f"Start {name} mode?", f"{reason}. Tap to run routine '{name}'.",
+             url=f"{base}/?do=routine:{name}" if base else None, tags="question")
     else:
         from rose.tools import routines
         try:

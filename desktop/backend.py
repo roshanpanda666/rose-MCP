@@ -148,13 +148,21 @@ def revoke_all() -> str:
 
 
 def bridge_post(message: str, to: str = "all") -> str:
+    from rose.config import owner_name
     from rose.tools import bridge
-    return bridge.post_as("Roshan", message, to)
+    return bridge.post_as(owner_name(), message, to)
+
+
+def bridge_recipients() -> list:
+    from rose.tools import bridge
+    return bridge.recipients()
 
 
 def bridge_read(last: int = 40) -> list:
     from rose.tools import bridge
-    return bridge.bridge_read(last)["messages"]
+    from rose.config import owner_name
+    me = owner_name()
+    return [dict(m, me=m.get("from") == me) for m in bridge.bridge_read(last)["messages"]]
 
 
 def face(action: str) -> str:

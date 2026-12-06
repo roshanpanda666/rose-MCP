@@ -214,7 +214,7 @@ def test_inbox_logs_with_autoreply_off_and_digest_marks_read(env):
     assert len(W.whatsapp_inbox(since_hours=72)["chats"]) == 2
 
 
-def test_plan_is_told_to_roshan_once_and_his_answer_is_remembered(env, monkeypatch, tmp_path):
+def test_plan_is_told_to_owner_once_and_his_answer_is_remembered(env, monkeypatch, tmp_path):
     cfg, pushed, sent = env
     (tmp_path / "switch.json").write_text('{"on": true, "mode": "chat"}')
     answers = iter([{"reply": "oh nice, what time maa? 🙂", "plan": ""},
@@ -234,7 +234,7 @@ def test_plan_is_told_to_roshan_once_and_his_answer_is_remembered(env, monkeypat
     assert len(sent) == 3
     assert len(notices) == 1 and "Maa will meet you today at 18:30" in notices[0] and "Maa" in notices[0]
     assert [p for p in pushed if "plan" in p[0]][0][1].startswith("Maa will meet you today at 18:30")
-    W.note_sent("Maa", "+91 90000 00002", "sorry maa, free at 7.30")   # Roshan answers via phone_message
+    W.note_sent("Maa", "+91 90000 00002", "sorry maa, free at 7.30")   # the owner answers via phone_message
     st = W._load()
     assert st["convo"]["+919000000002"][-1]["text"] == "sorry maa, free at 7.30"
     assert st["plans"]["+919000000002"]["answered"]
@@ -314,7 +314,7 @@ def test_butler_mode_keeps_talking_without_emoji(env, monkeypatch, tmp_path):
     cfg, pushed, sent = env
     (tmp_path / "switch.json").write_text('{"on": true, "mode": "butler"}')
     got = []
-    answers = iter(["Good day. Roshan is occupied; do leave your message.", "Noted, I shall pass it on."])
+    answers = iter(["Good day. Sam is occupied; do leave your message.", "Noted, I shall pass it on."])
     monkeypatch.setattr(W, "ai_reply", lambda m, h, mode, note: got.append(mode) or next(answers))
     monkeypatch.setattr(W, "_pending", {})
     tag = "919000000005@s.whatsapp.net"

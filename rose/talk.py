@@ -1,8 +1,8 @@
-"""Rose learns how Roshan texts, so her WhatsApp replies sound like him (not like the person she answers).
+"""Rose learns how the owner texts, so her WhatsApp replies sound like him (not like the person she answers).
 
 What is stored (~/rose/talk.db, 0600, never leaves the laptop):
 
-* "me"   Roshan's own messages: what he sends through phone_message, and his bubbles Rose sees on screen whenever
+* "me"   the owner's own messages: what he sends through phone_message, and his bubbles Rose sees on screen whenever
          she opens a WhatsApp chat to send (harvest()). These are the ONLY source of style.
 * "rose" Rose's own auto-replies, each scored by how the other person reacted next (score +1 normal answer,
          -1 confusion: "?", "what?", "is this a bot"...). Good ones may serve as extra examples, bad ones as
@@ -10,7 +10,7 @@ What is stored (~/rose/talk.db, 0600, never leaves the laptop):
 * "them" the other person's messages, only to score Rose's replies and as background. Their style is never
          copied (the card prompt says so, and no "them" line is ever shown as an example).
 
-From Roshan's lines a short style card per person is written by Groq (and one general card, key "*"), rebuilt
+From the owner's lines a short style card per person is written by Groq (and one general card, key "*"), rebuilt
 after every few new lines. prompt_block() turns card + real examples into the part of the auto-reply prompt
 that makes Rose sound like him. Learning is "few-shot from real examples + feedback", not model training.
 
@@ -33,7 +33,7 @@ from rose.config import ROSE_HOME, load_config
 
 DB_PATH = ROSE_HOME / "talk.db"
 KEEP_PER_CHAT = 2000          # lines per chat kept (oldest dropped)
-EXAMPLES = 12                 # Roshan's real messages shown to the model per reply
+EXAMPLES = 12                 # the owner's real messages shown to the model per reply
 REBUILD_EVERY = 8             # new "me" lines since the last card before it is rebuilt
 MIN_FOR_CARD = 5              # "me" lines needed for a first card
 SCORE_WINDOW_S = 6 * 3600     # their next message counts as a reaction to Rose's reply within this time
@@ -41,8 +41,8 @@ CONFUSED = re.compile(r"^\s*(\?+|what\??|wh?at\?+|huh\??|hm+\??|matlab\??|kya\??
                       r"what do you mean.*|wdym.*|are you (a )?bot.*|is this (a )?bot.*|bot\??|ai\??|"
                       r"is this (really )?you.*|kaun\??)\s*$", re.I)
 CARD_SYSTEM = (
-    "You study how ONE person, Roshan, writes his WhatsApp messages to a contact, so an assistant can reply in "
-    "Roshan's own voice. You get ONLY Roshan's messages. Write at most 6 short lines about HIS style with this "
+    "You study how ONE person, OWNER_NAME, writes his WhatsApp messages to a contact, so an assistant can reply in "
+    "OWNER_NAME's own voice. You get ONLY OWNER_NAME's messages. Write at most 6 short lines about HIS style with this "
     "contact: language mix (English / Hinglish, which Hindi words he actually uses), typical length, casing and "
     "punctuation, emoji use (which ones, how often), greetings and sign-offs he uses, nicknames he uses for them, "
     "tone (teasing, respectful, brief...). Describe only what the messages show; do not invent. No facts about "
@@ -145,7 +145,7 @@ _SKIP_BUBBLE = re.compile(r"^(\d{1,2}:\d{2}\s*(am|pm)?|today|yesterday|this mess
 
 
 def bubbles(nodes: list[dict]) -> list[tuple[str, str]]:
-    """[(who, text)] from an open WhatsApp chat's screen tree, top to bottom: "me" = Roshan's (right-aligned)
+    """[(who, text)] from an open WhatsApp chat's screen tree, top to bottom: "me" = the owner's (right-aligned)
     bubbles, "them" = the other side. Uses the message_text elements and their left/right edges."""
     msgs = [n for n in nodes if n.get("id", "").endswith("/message_text") and (n.get("text") or "").strip()
             and "x1" in n]
@@ -163,7 +163,7 @@ def bubbles(nodes: list[dict]) -> list[tuple[str, str]]:
 
 
 def harvest(name: str, number: str, nodes: list[dict]) -> int:
-    """Store Roshan's own bubbles seen on screen (deduped). Rose's own replies are not counted as his. Never raises."""
+    """Store the owner's own bubbles seen on screen (deduped). Rose's own replies are not counted as his. Never raises."""
     try:
         if _skip(name, number):
             return 0
@@ -202,14 +202,14 @@ def _mine(con, chat: str | None, limit: int) -> list[str]:
 
 
 def rebuild(chat: str, name: str = "") -> str:
-    """Write (or rewrite) the style card for chat ("*" = how Roshan texts in general). Returns the card."""
+    """Write (or rewrite) the style card for chat ("*" = how the owner texts in general). Returns the card."""
     from rose import whatsapp_autoreply as W
     with _lock, _db() as con:
         lines = _mine(con, None if chat == "*" else chat, 150)
     if len(lines) < MIN_FOR_CARD:
         return ""
     who = "his contacts in general" if chat == "*" else f"his contact {name or chat}"
-    card = W._groq_text(CARD_SYSTEM, f"Roshan's messages to {who}, oldest first:\n" +
+    card = W._groq_text(CARD_SYSTEM, f"OWNER_NAME's messages to {who}, oldest first:\n" +
                         "\n".join(f"- {t[:300]}" for t in lines)).strip()[:900]
     if card:
         with _lock, _db() as con:
@@ -253,7 +253,7 @@ def refresh_async(chat: str, name: str = "") -> None:
 # ---------------- the prompt part ----------------
 
 def prompt_block(chat: str, name: str = "") -> str:
-    """How Roshan texts this person: his card, his real messages, and Rose replies that went badly. '' if
+    """How the owner texts this person: his card, his real messages, and Rose replies that went badly. '' if
     nothing is known yet (or learning is off)."""
     try:
         if not chat or not enabled():
@@ -274,13 +274,13 @@ def prompt_block(chat: str, name: str = "") -> str:
     if not (cards or ex):
         return ""
     who = name or "this person"
-    out = [f"\n\nSOUND LIKE ROSHAN (learned from his own messages; copy HIS style, never the other person's):"]
+    out = [f"\n\nSOUND LIKE OWNER_NAME_UPPER (learned from his own messages; copy HIS style, never the other person's):"]
     if cards.get(chat):
         out.append(f"How he texts {who}: {cards[chat]}")
     if cards.get("*"):
         out.append(f"How he texts in general: {cards['*']}")
     if ex:
-        out.append("Real messages Roshan wrote (style only: their facts may be old, never repeat them as news):\n" +
+        out.append("Real messages OWNER_NAME wrote (style only: their facts may be old, never repeat them as news):\n" +
                    "\n".join(f"- {t}" for t in ex))
     if good:
         out.append("Replies of yours that went down fine here: " + " | ".join(t[:120] for t in good))

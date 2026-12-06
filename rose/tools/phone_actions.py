@@ -294,7 +294,7 @@ def _send_message(name: str, number: str, message: str, app: str, check_sent: bo
         raise ToolError(f"The {app} chat with {name} didn't open with a Send button. Nothing was sent; check the phone.")
     send, nodes = got
     _tap(send)  # no read-back before Send (user's choice, 2026-12-06): it blocked sends during calls
-    if app == "whatsapp":  # Roshan's own bubbles on screen teach Rose how he texts this person (rose/talk.py)
+    if app == "whatsapp":  # the owner's own bubbles on screen teach Rose how he texts this person (rose/talk.py)
         from rose import talk
         talk.harvest(name, number, nodes)
     if app == "whatsapp" and check_sent:  # the user's own message: Rose's WhatsApp inbox and auto-reply should know it

@@ -15,7 +15,8 @@ from tkinter import messagebox
 import customtkinter as ctk
 
 from rose import health
-from rose.config import CONFIG_PATH, LOG_DIR, ROSE_HOME
+from rose.config import CONFIG_PATH, LOG_DIR, ROSE_HOME, owner_name
+from rose.tools.bridge import recipients as bridge_recipients
 
 REFRESH_MS = 5000  # local status
 CONNECTORS_URL = "https://claude.ai/settings/connectors"
@@ -207,10 +208,10 @@ class RoseGUI(ctk.CTk):
         self.bridge_box.pack(fill="x", padx=8)
         row = ctk.CTkFrame(c, fg_color="transparent")
         row.pack(fill="x", padx=12, pady=(4, 12))
-        self.bridge_to = ctk.CTkOptionMenu(row, values=["all", "Forge", "Claude (personal)", "Claude (work)"],
+        self.bridge_to = ctk.CTkOptionMenu(row, values=bridge_recipients(),
                                            width=150)
         self.bridge_to.pack(side="left")
-        self.bridge_entry = ctk.CTkEntry(row, placeholder_text="Message as Roshan…")
+        self.bridge_entry = ctk.CTkEntry(row, placeholder_text="Message as you…")
         self.bridge_entry.pack(side="left", fill="x", expand=True, padx=6)
         self.bridge_entry.bind("<Return>", lambda _e: self.post_bridge())
         ctk.CTkButton(row, text="Post", width=60, command=self.post_bridge).pack(side="left")
@@ -564,7 +565,7 @@ class RoseGUI(ctk.CTk):
         if not msg:
             return
         from rose.tools import bridge
-        bridge.post_as("Roshan", msg, self.bridge_to.get())
+        bridge.post_as(owner_name(), msg, self.bridge_to.get())
         self.bridge_entry.delete(0, "end")
 
     def _open(self, path):

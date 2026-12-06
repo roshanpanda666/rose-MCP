@@ -65,7 +65,7 @@ def test_folder_from_title():
 
 
 def test_session_dir_encoding():
-    assert handoff.session_dir(Path("/home/roshan/0x/projects/rose-MCP")).name == "-home-roshan-0x-projects-rose-MCP"
+    assert handoff.session_dir(Path("/home/sam/0x/projects/rose-MCP")).name == "-home-sam-0x-projects-rose-MCP"
     assert handoff.session_dir(Path("/home/r/.config/a_b")).name == "-home-r--config-a-b"
 
 

@@ -85,8 +85,22 @@ def bridge_post(message: str, to: str = "all") -> dict:
     return result
 
 
+def recipients() -> list[str]:
+    """Names to post to: all, Forge, every client label (`rose.auth label`), then config bridge_recipients."""
+    from rose import auth
+    from rose.config import load_config, owner_name
+    names = ["all", "Forge"]
+    try:
+        names += sorted(set(auth.load_state().get("labels", {}).values()))
+    except Exception:
+        pass
+    names += [str(n) for n in load_config().get("bridge_recipients") or []]
+    me = owner_name()
+    return [n for i, n in enumerate(names) if n and n != me and n not in names[:i]]
+
+
 def post_as(sender: str, message: str, to: str = "all", email: bool = True) -> str:
-    """Post with an explicit sender. Not exposed as a tool (used by the local GUI as 'Roshan').
+    """Post with an explicit sender. Not exposed as a tool (used by the local GUI as 'the owner').
     email=True asks ROSE's own sender (if set up) to email a copy."""
     message = message.strip()
     if not message:

@@ -1,4 +1,4 @@
-"""Rose learns how Roshan texts (rose/talk.py): his lines only as style, Rose's replies scored, never-list skipped."""
+"""Rose learns how the owner texts (rose/talk.py): his lines only as style, Rose's replies scored, never-list skipped."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def test_bubbles_split_me_and_them():
                                     ("me", "haan bhai done 👍")]
 
 
-def test_harvest_keeps_only_roshans_lines_once():
+def test_harvest_keeps_only_owners_lines_once():
     assert talk.harvest("Sunil", "+919876543210", SCREEN) == 2
     assert talk.harvest("Sunil", "+919876543210", SCREEN) == 0  # deduped
     with talk._db() as con:
@@ -125,6 +125,6 @@ def test_ai_reply_prompt_gets_his_style(monkeypatch):
     monkeypatch.setattr(httpx, "post", lambda url, json, **k: sent.update(body=json) or R())
     W.ai_reply({"title": "Raj", "number": "+919876543210", "text": "kab milega"})
     system = sent["body"]["messages"][0]["content"]
-    assert "SOUND LIKE ROSHAN" in system and "chal theek" in system
+    assert "SOUND LIKE SAM" in system and "OWNER_NAME" not in system and "chal theek" in system
     W.ai_reply({"title": "Raj", "number": "+919876543210", "text": "hi"}, mode="butler")
-    assert "SOUND LIKE ROSHAN" not in sent["body"]["messages"][0]["content"]  # butler isn't Roshan
+    assert "SOUND LIKE" not in sent["body"]["messages"][0]["content"]  # butler isn't the owner

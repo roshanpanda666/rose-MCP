@@ -19,10 +19,13 @@ import pytest  # noqa: E402
 
 from rose import config  # noqa: E402
 
+REAL_OWNER_NAME = config.owner_name  # before the autouse patch below
+
 
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch, tmp_path_factory):
-    """No desktop notifications or phone pushes from tests."""
+    """No desktop notifications or phone pushes from tests. Prompts get a fixed owner name, not the login name."""
+    monkeypatch.setattr(config, "owner_name", lambda: "Sam")
     import rose.common
     import rose.guard
     import rose.push

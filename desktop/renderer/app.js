@@ -899,11 +899,24 @@ $("standupBtn").onclick = async (e) => { const r = await act(e.target, "standup"
 $("standupCopy").onclick = () => { window.rose.copy($("standupOut").textContent); toast("Copied", "ok"); };
 
 /* ---------------- bridge ---------------- */
+async function loadBridgeTo() {
+  const sel = $("bridgeTo");
+  if (sel.dataset.loaded) return;
+  try {
+    const names = await api("bridge_recipients", {}, { quiet: true });
+    if (Array.isArray(names) && names.length) {
+      sel.replaceChildren(...names.map((n) => el("option", {}, n)));
+      sel.dataset.loaded = "1";
+    }
+  } catch (e) { /* keep the "all" option */ }
+}
+
 async function loadBridge() {
+  loadBridgeTo();
   try {
     const msgs = await api("bridge_read", { last: 60 }, { quiet: true });
     const box = $("bridgeMsgs"), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-    box.replaceChildren(...(msgs.length ? msgs.map((m) => el("div", { class: "msg" + (m.from === "Roshan" ? " me" : "") },
+    box.replaceChildren(...(msgs.length ? msgs.map((m) => el("div", { class: "msg" + (m.me ? " me" : "") },
       el("div", { class: "h" }, `${m.from} → ${m.to} · ${esc(m.time).slice(5, 16).replace("T", " ")}`), el("div", { class: "b" }, m.message)))
       : [el("div", { class: "muted" }, "No messages yet.")]));
     if (atBottom) box.scrollTop = box.scrollHeight;

@@ -30,7 +30,8 @@ def world(monkeypatch):
 
 
 def test_default_monitor_trigger_asks(world):
-    w, pushes, ran, _ = world
+    w, pushes, ran, settings = world
+    settings(phone_app_url="https://phone.example.ts.net")
     t = datetime(2026, 11, 23, 9, 0)
     assert triggers.tick({}, t) == []  # first tick: observe only
     state = {}
@@ -95,3 +96,12 @@ def test_list_triggers(world, monkeypatch, tmp_path):
     rows = triggers.list_triggers()
     assert rows[0]["when"] == "monitor_connected" and rows[0]["last_fired"] == "2026-11-23T09:00:00"
     assert rows[0]["ask"] is True and "warning" not in rows[0]
+
+
+def test_ask_without_phone_url_pushes_no_link(world):
+    w, pushes, ran, _ = world
+    t = datetime(2026, 11, 23, 9, 0)
+    triggers.tick({}, t)
+    w["monitors"] = 2
+    assert triggers.tick({}, t) == ["monitor_connected->work"]
+    assert pushes[0][2]["url"] is None and ran == []
