@@ -879,9 +879,14 @@ async function loadMemory() {
       } }, "Forget"))) : [el("li", { class: "muted" }, "No memories.")]));
   } catch (e) { $("memList").replaceChildren(el("li", { class: "muted" }, e.message)); }
 }
+let neuron = null;
 loaders.activity = () => {
   window.roseMind.mount((method, params) => api(method, params, { quiet: true, timeout: 20000 }));
   window.roseMind.show();
+  if (!neuron && window.RoseNeuron) {  // live tool calls under the mind map (rose/assets/neuron-view.js)
+    neuron = window.RoseNeuron.mount($("neuronStage"), { compact: true });
+    window.RoseNeuron.follow(neuron, (since) => api("neuron_poll", { since }, { quiet: true, timeout: 5000 }));
+  }
   loadActivity();
 };
 $("actDate").onchange = loadActivity;

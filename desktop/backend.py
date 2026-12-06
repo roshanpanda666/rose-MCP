@@ -441,6 +441,16 @@ def mind_live(since: float = 0) -> dict:
     return mind.live(float(since or 0))
 
 
+def neuron_poll(since: int = 0) -> dict:
+    """Live tool-call events for the neuron view under Rose's mind. They live in rose.service's process (rose/pulse.py),
+    so ask it over loopback: GET /neuron/poll (laptop only)."""
+    import urllib.request
+    from rose.config import load_config
+    url = f"http://127.0.0.1:{load_config().get('http_port', 8765)}/neuron/poll?since={int(since or 0)}"
+    with urllib.request.urlopen(url, timeout=3) as resp:
+        return json.loads(resp.read())
+
+
 def mind_note(id: str) -> dict:
     from rose import mind
     return mind.note(str(id))

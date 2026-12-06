@@ -465,6 +465,8 @@ def build_http_server(public_url: str) -> MCPServer:  # noqa: C901 (route defini
         return HTMLResponse(auth.approval_page(None, msg), headers=no_frame)
 
     fingerprint.add_routes(mcp)  # passkey approvals, laptop fallback, passkey registration
+    from rose import neuron
+    neuron.add_routes(mcp)  # live neuron view of tool calls (laptop only)
     return mcp
 
 

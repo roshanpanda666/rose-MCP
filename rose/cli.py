@@ -23,6 +23,7 @@
     rose watch                Watchers + schedules (runs as rose-watch.service)
     rose freellm set-key|status  FreeLLMAPI bridge (freellm_* tools)
     rose tokens [--days N] [--schema]  Token-heavy tool outputs (and tool-list size)
+    rose neuron               Live neuron view of tool calls (browser, laptop only)
     rose gui                  Open the dashboard
     rose install-desktop      App-menu launcher + open the dashboard at login
 """
@@ -138,6 +139,17 @@ def cmd_tunnel(args) -> int:
     """Public tunnel (ngrok static domain or Cloudflare quick tunnel), fail-closed on auth."""
     from rose import tunnel
     return tunnel.run()
+
+
+def cmd_neuron(args) -> int:
+    """Open the live neuron view (served by `rose serve`, laptop only)."""
+    from rose import neuron
+    from rose.common import launch_detached
+
+    url = f"http://127.0.0.1:{load_config().get('http_port', 8765)}{neuron.PATH}"
+    print(url)
+    launch_detached(["xdg-open", url], name="neuron")
+    return 0
 
 
 def cmd_face(args) -> int:
@@ -500,6 +512,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wheel", action="store_true", help="open/close the menu wheel (bind to a desktop shortcut, e.g. Super+C)")
     p.add_argument("--ui", choices=["electron", "tk"], help="which face to use: electron (default) or the classic tk one")
     p.set_defaults(fn=cmd_face)
+    sub.add_parser("neuron", help="open the live neuron view of tool calls in the browser") \
+        .set_defaults(fn=cmd_neuron)
     p = sub.add_parser("gui", help="open the ROSE dashboard")
     p.add_argument("--delay", type=float, default=0, help="seconds to wait before opening")
     p.set_defaults(fn=cmd_gui)

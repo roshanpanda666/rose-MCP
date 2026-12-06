@@ -118,6 +118,11 @@ def logged(fn: Callable) -> Callable:
             "args": {k: (_redacted(v) if k in REDACT_ARGS and v not in ("", None) else _short(v))
                      for k, v in bound.arguments.items()},
         }
+        try:  # live neuron view (/neuron): name, group and caller only, never args
+            from rose import pulse
+            pulse_id = pulse.fire(fn.__name__, who)
+        except Exception:
+            pulse_id = 0
         try:
             result = fn(*args, **kwargs)
             entry.update(ok=True, result=_redacted(result) if fn.__name__ in REDACT_RESULTS else _short(result))
@@ -128,6 +133,11 @@ def logged(fn: Callable) -> Callable:
         finally:
             entry["ms"] = round((time.monotonic() - start) * 1000)
             _log(entry)
+            if pulse_id:
+                try:
+                    pulse.settle(pulse_id, fn.__name__, entry.get("ok", False), entry["ms"])
+                except Exception:
+                    pass
             try:  # Rose's linked memory grows from every call (queued: never slows or breaks the call)
                 from rose import mind
                 mind.capture(entry)
