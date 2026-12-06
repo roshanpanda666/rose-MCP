@@ -21,7 +21,7 @@ from rose import config  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _quiet(monkeypatch):
+def _quiet(monkeypatch, tmp_path_factory):
     """No desktop notifications or phone pushes from tests."""
     import rose.common
     import rose.guard
@@ -31,6 +31,10 @@ def _quiet(monkeypatch):
     monkeypatch.setattr(rose.guard, "notify_desktop", lambda *a, **k: None)
     monkeypatch.setattr(rose.push, "notify_desktop", lambda *a, **k: None)
     monkeypatch.setattr(rose.push, "push", lambda *a, **k: False)
+    import rose.talk  # each test its own talk.db; no background Groq calls for style cards
+
+    monkeypatch.setattr(rose.talk, "DB_PATH", tmp_path_factory.mktemp("talk") / "talk.db")
+    monkeypatch.setattr(rose.talk, "refresh_async", lambda *a, **k: None)
     import rose.tools.forge
     import rose.tools.motion
     import rose.tools.power

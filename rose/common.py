@@ -70,7 +70,7 @@ REDACT_RESULTS = {"read_file", "clipboard_read", "clipboard_history", "browser_r
                   "agent_browser_read", "agent_browser_snapshot", "screen_ocr", "phone_notifications",
                   "memory_search", "memory_list", "bridge_read", "today_overview", "phone_ui_list",
                   "phone_contacts", "forge_status", "check_approval", "memory_recall", "memory_graph",
-                  "whatsapp_inbox"}
+                  "whatsapp_inbox", "whatsapp_memory"}
 
 
 def _redacted(value: Any) -> str:

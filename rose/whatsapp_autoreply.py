@@ -336,6 +336,7 @@ def switch() -> dict:
     d["mode"] = d.get("mode") if d.get("mode") in MODES else "chat"
     d["note"] = str(d.get("note") or "")[:MAX_NOTE]
     d["never"], d["vip"] = _names(d.get("never")), _names(d.get("vip"))
+    d["learn"] = d.get("learn") is not False  # Rose learns how Roshan texts (rose/talk.py); default on
     return d
 
 
@@ -474,6 +475,8 @@ def ai_reply(msg: dict, history: list[dict] | None = None, mode: str = "chat", n
                    "plan is \"\".\n" + JSON_RULE.replace(", or HANDOFF", ""))
     else:
         system += "\nLanguage: casual English first (a Hindi word at most), even if they write in Hindi."
+        from rose import talk  # Roshan's own style with this person, learned from his messages
+        system += talk.prompt_block(talk.key(msg.get("number", ""), msg["title"]), msg["title"][:60])
         system += "\n" + PLAN_RULE + "\n" + JSON_RULE
     convo = [{"role": "system", "content": system + f"\nYou are chatting with: {msg['title'][:60]}."}]
     for h in (history or [])[-CONVO_KEEP:]:
@@ -772,6 +775,9 @@ def note_sent(name: str, number: str, text: str) -> None:
             chat, title = _find_chat(st, name, number)
             _remember(st, chat, "me", text, now)
             _inbox_add(st, chat, title, "me", text, now)
+            from rose import talk
+            talk.record(name, number, "me", text, now)
+            talk.refresh_async(talk.key(number, name), name)
             if chat in st.get("plans", {}):
                 st["plans"][chat]["answered"] = True
             _save(st)
@@ -869,6 +875,7 @@ def tick(dump: str | None = None, now: datetime | None = None) -> list[dict]:
     dry = bool(cfg.get("whatsapp_autoreply_dry_run", True))
     cap = int(cfg.get("whatsapp_autoreply_max_per_hour", DEFAULT_MAX_PER_HOUR))
     done = []
+    from rose import talk
     from rose.push import push
     with _locked():
         if not _started_ms:  # first look: everything already on the phone is old
@@ -885,6 +892,8 @@ def tick(dump: str | None = None, now: datetime | None = None) -> list[dict]:
             _seen.add(ident)
             if not m["summary"] and m["text"]:
                 _inbox_add(st, _chat_id(m), m["title"], "them", m["text"], ts, m["group"])
+                if not m["group"]:
+                    talk.record(m["title"], m["number"], "them", m["text"], ts)
                 _alert(st, m, vip, urgent, ts, push)
             rule = match(m, rule_list, now) if rule_list else None
             if rule is None:
@@ -923,6 +932,9 @@ def tick(dump: str | None = None, now: datetime | None = None) -> list[dict]:
             if out and out[0]["outcome"] in ("sent", "dry_run"):
                 _remember(st, chat, "me", reply, ts)
                 _inbox_add(st, chat, m["title"], "rose", reply, ts)
+                if out[0]["outcome"] == "sent":
+                    talk.record(m["title"], m["number"], "rose", reply, ts)
+                    talk.refresh_async(talk.key(m["number"], m["title"]), m["title"])
                 if plan and _plan(st, chat, m, _clean_plan(plan), ts, push):
                     out[0]["plan"] = True
             done += out

@@ -208,7 +208,7 @@ def run(full: bool = False, port: int | None = None, phone: bool = False) -> int
             r = await c("agent_browser_close", {})
             rec("agent_browser_close", not r.is_error and "Closed 1" in txt(r), txt(r))
 
-        for tool, args in [("undo_history", {}), ("list_routines", {}), ("list_triggers", {}), ("whatsapp_autoreply", {}), ("whatsapp_inbox", {"mark_read": False}),
+        for tool, args in [("undo_history", {}), ("list_routines", {}), ("list_triggers", {}), ("whatsapp_autoreply", {}), ("whatsapp_inbox", {"mark_read": False}), ("whatsapp_memory", {}),
                            ("observation_stats", {}), ("browser_bookmarks", {}), ("workspace", {}),
                            ("recording_status", {}), ("recording_list", {}), ("mic_sources", {}),
                            ("list_projects", {"query": "rose"}), ("activity_today", {}), ("standup", {}),
@@ -452,7 +452,7 @@ mouse_position send_notification list_allowed_dirs write_file read_file move_fil
 github_my_prs github_notifications github_pr_status github_ci_runs system_status quick_settings set_quick_setting
 lock_screen media_control audio_devices set_audio_device set_mic_muted bluetooth_devices wifi_networks wifi_connect
 stop_process list_commands run_command bridge_read forge_send forge_jobs push_status watch_status schedule_list
-rose_maintenance ui_list browser_status undo_history undo_last list_routines list_triggers whatsapp_autoreply whatsapp_inbox observation_stats
+rose_maintenance ui_list browser_status undo_history undo_last list_routines list_triggers whatsapp_autoreply whatsapp_inbox whatsapp_memory observation_stats
 browser_bookmarks workspace recording_status recording_list mic_sources list_projects activity_today standup
 clipboard_history today_overview failure_report claude_job_status memory_list memory_save memory_search
 memory_forget memory_write memory_link memory_recall memory_graph

@@ -238,6 +238,7 @@ def test_plan_is_told_to_roshan_once_and_his_answer_is_remembered(env, monkeypat
     st = W._load()
     assert st["convo"]["+919000000002"][-1]["text"] == "sorry maa, free at 7.30"
     assert st["plans"]["+919000000002"]["answered"]
+    monkeypatch.setattr(W.time, "time", lambda: T0.timestamp() + 60)  # plans show for 24 h after T0
     chat = W.whatsapp_inbox()["chats"][0]
     assert chat["chat"] == "Maa" and "you answered" in chat["plan"]
     assert [x["who"] for x in chat["messages"]][-2:] == ["rose", "me"]

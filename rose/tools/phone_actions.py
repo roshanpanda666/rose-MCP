@@ -51,7 +51,8 @@ def _ui() -> list[dict]:
             continue
         out.append({"text": n.get("text", ""), "desc": n.get("content-desc", ""), "id": n.get("resource-id", ""),
                     "cls": n.get("class", "").rsplit(".", 1)[-1], "clickable": n.get("clickable") == "true",
-                    "pkg": n.get("package", ""), "x": (x1 + x2) // 2, "y": (y1 + y2) // 2})
+                    "pkg": n.get("package", ""), "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
+                    "x1": x1, "x2": x2})
     return out
 
 
@@ -291,8 +292,11 @@ def _send_message(name: str, number: str, message: str, app: str, check_sent: bo
         raise ToolError(f"{name} ({number}) isn't on WhatsApp. Try app='sms'.")
     if not got:
         raise ToolError(f"The {app} chat with {name} didn't open with a Send button. Nothing was sent; check the phone.")
-    send, _nodes = got
+    send, nodes = got
     _tap(send)  # no read-back before Send (user's choice, 2026-12-06): it blocked sends during calls
+    if app == "whatsapp":  # Roshan's own bubbles on screen teach Rose how he texts this person (rose/talk.py)
+        from rose import talk
+        talk.harvest(name, number, nodes)
     if app == "whatsapp" and check_sent:  # the user's own message: Rose's WhatsApp inbox and auto-reply should know it
         from rose import whatsapp_autoreply
         whatsapp_autoreply.note_sent(name, number, message)
