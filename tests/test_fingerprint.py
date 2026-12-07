@@ -586,7 +586,8 @@ def test_push_opens_app_when_registered(appmode, monkeypatch):
     assert k["actions"][0]["url"] == k["url"] and k["actions"][0]["label"].startswith("Approve")
     assert k["actions"][1]["url"] == public
     assert k["approve_url"] == public  # rides on the desktop notification to the phone app
-    assert res["approval_url"].startswith("http://127.0.0.1:")  # a non-app client gets the laptop page
+    assert res["approval_url"] == public  # opens from any device
+    assert res["laptop_url"].startswith("http://127.0.0.1:")  # plus the laptop page for non-app clients
 
 
 # ---------------- trusted clients (the Rose apps) ----------------
@@ -824,6 +825,9 @@ def test_local_page_puts_passphrase_first(fpmode):
 
 
 def test_claude_gets_laptop_link_apps_get_public(fpmode):
-    assert fp.link_for("Phone app", "https://x.ngrok-free.dev/rose/approve?id=a").startswith("https://x.ngrok")
-    assert fp.link_for("Claude (b1)", "https://x.ngrok-free.dev/rose/approve?id=a") == \
-        f"http://127.0.0.1:{fp.load_config()['http_port']}/rose/approve?id=a"
+    pub = "https://x.ngrok-free.dev/rose/approve?id=a"
+    assert fp.links_for("Phone app", pub) == {"approval_url": pub}
+    assert fp.links_for("Claude (b1)", pub) == {   # public link first, laptop page as an extra
+        "approval_url": pub, "laptop_url": f"http://127.0.0.1:{fp.load_config()['http_port']}/rose/approve?id=a"}
+    local = "http://127.0.0.1:8765/rose/approve?id=a"  # no tunnel: one link, no duplicate
+    assert fp.links_for("Claude (b1)", local) == {"approval_url": local}

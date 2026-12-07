@@ -51,6 +51,22 @@ _mon_lock = threading.Lock()
 _mon_cache: dict[str, Any] = {"at": 0.0, "mons": None}
 
 
+_XRANDR_OUTPUT = re.compile(r"^(\S+) connected (primary )?(\d+)x(\d+)\+(-?\d+)\+(-?\d+)")
+
+
+def _parse_xrandr_current(out: str) -> list[dict]:
+    """Active outputs from `xrandr --current`, primary first (as --listmonitors numbers them)."""
+    found = []
+    for line in out.splitlines():
+        m = _XRANDR_OUTPUT.match(line)
+        if m:  # connected but switched off has no geometry and is skipped
+            name, primary, w, h, x, y = m.groups()
+            found.append({"name": name, "x": int(x), "y": int(y), "width": int(w), "height": int(h),
+                          "primary": bool(primary)})
+    found.sort(key=lambda d: not d["primary"])  # stable: the rest keep xrandr's output order
+    return [{"index": i, **d} for i, d in enumerate(found)]
+
+
 def monitors() -> list[dict]:
     """Monitors as {index, name, x, y, width, height, primary} in screen pixels (X11 via xrandr).
 
@@ -60,14 +76,12 @@ def monitors() -> list[dict]:
     with _mon_lock:
         if _mon_cache["mons"] is not None and time.monotonic() - _mon_cache["at"] < MONITOR_TTL:
             return [dict(m) for m in _mon_cache["mons"]]
-    out = run(["xrandr", "--listmonitors"]).decode()
-    mons = []
-    for line in out.splitlines()[1:]:
-        m = re.match(r"\s*(\d+):\s+\+?(\*?)(\S+)\s+(\d+)/\d+x(\d+)/\d+\+(\d+)\+(\d+)\s+(\S+)", line)
-        if m:
-            idx, star, _, w, h, x, y, name = m.groups()
-            mons.append({"index": int(idx), "name": name, "x": int(x), "y": int(y),
-                         "width": int(w), "height": int(h), "primary": star == "*"})
+    # `--current` reads the layout the X server already has. `xrandr --listmonitors` (with or without
+    # --current) makes Xorg re-probe every output and re-read its EDID over DDC; on HDMI monitors that
+    # blanks the screen for a moment and some show their input/boot screen. The trigger watch loop and
+    # every screenshot call this, so it flickered the displays all day.
+    out = run(["xrandr", "--current"]).decode()
+    mons = _parse_xrandr_current(out)
     with _mon_lock:
         _mon_cache.update(at=time.monotonic(), mons=mons)
     return [dict(m) for m in mons]

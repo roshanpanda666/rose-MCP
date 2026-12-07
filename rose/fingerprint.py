@@ -183,14 +183,17 @@ def lost_armed() -> bool:
     return LOST_FLAG.exists()
 
 
-def link_for(who: str, url: str) -> str:
-    """The approval link to hand a client. The Rose apps get the public page (fingerprint on the phone). Other
-    clients (claude.ai...) get ROSE's laptop page: the public ngrok link opens ngrok's warning page first, which
-    some browsers show blank; the phone gets the push anyway."""
-    if who in (load_config().get("fingerprint_trusted_clients", ["Phone app"]) or []):
-        return url
+def links_for(who: str, url: str) -> dict:
+    """The approval links to hand a client. approval_url is always the public page: it opens from any device
+    (phone, another computer, a claude.ai session elsewhere). Non-app clients (claude.ai...) also get laptop_url,
+    ROSE's own 127.0.0.1 page: the public ngrok link opens ngrok's warning page first, which some laptop browsers
+    show blank, but 127.0.0.1 only opens in a browser on the ROSE laptop itself."""
+    out = {"approval_url": url}
     u = urlparse(url)
-    return f"http://127.0.0.1:{load_config()['http_port']}{u.path}?{u.query}"
+    if who not in (load_config().get("fingerprint_trusted_clients", ["Phone app"]) or []) \
+            and u.hostname not in ("127.0.0.1", "localhost"):
+        out["laptop_url"] = f"http://127.0.0.1:{load_config()['http_port']}{u.path}?{u.query}"
+    return out
 
 
 def public_base() -> str:
@@ -671,12 +674,14 @@ def _new_approval(name: str, args: dict, who: str, fresh: bool, lost: bool = Fal
     return {
         "status": "approval_required",
         "approval_id": aid,
-        "approval_url": link_for(who, url),
+        **links_for(who, url),
         "action": summary,
         "next": ("Nothing has happened yet. ROSE sent an approval request to the user's phone. Tell them what "
                  "it will do; they approve it with their fingerprint from the notification on their phone, or "
-                 "on the ROSE laptop itself at approval_url (give that link exactly), within 10 minutes. Then "
-                 "call check_approval(approval_id) for the result. Never ask the user for their passphrase in chat."),
+                 "at approval_url (give that link exactly; it opens from any device), within 10 minutes. If "
+                 "laptop_url is present, also give it, labelled as the link for a browser on the ROSE laptop "
+                 "itself. Then call check_approval(approval_id) for the result. Never ask the user for their "
+                 "passphrase in chat."),
     }
 
 
@@ -746,7 +751,7 @@ def gate(name: str, bound: dict, who: str, fresh: bool = False, read_only: bool 
         if existing:
             from rose import guard
             return {"status": "approval_required", "approval_id": existing["id"],
-                    "approval_url": link_for(who, f"{public_base()}{guard.APPROVE_PATH}?id={existing['id']}"),
+                    **links_for(who, f"{public_base()}{guard.APPROVE_PATH}?id={existing['id']}"),
                     "action": existing["summary"], "next": "Waiting for the user's fingerprint on the phone."}
     return _new_approval(name, bound, who, fresh=fresh)
 
