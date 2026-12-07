@@ -238,6 +238,9 @@ def _write_entity(g: dict, nid: str, now: float, extra_note: str = "") -> None:
     if n.get("steps"):
         lines += ["## Steps"] + [f"{i}. {s}" for i, s in enumerate(n["steps"], 1)] + [""]
     lines += ["## Notes", notes or "_(your notes here are kept)_", ""]
+    for src, items in sorted((n.get("said") or {}).items()):
+        if items:
+            lines += [f"## From {src}"] + [f"- {i}" for i in items] + [""]
     if acts or n.get("uses"):
         lines += ["## Activity", f"- Used {n.get('uses', 0)} times; last {_when(n['last'])}."]
         lines += [f"- {_link('semantic/tools/' + t, g) if 'semantic/tools/' + t in g['nodes'] else t}: {c}×"
@@ -507,6 +510,35 @@ def write(text: str, layer: str = "semantic", title: str = "", links: str = "", 
     return {"note": nid, "layer": layer, "linked": [g["nodes"][x]["title"] for x in linked]}
 
 
+def person_facts(name: str, items: list[str], source: str = "WhatsApp") -> str | None:
+    """Replace what `source` (e.g. WhatsApp) knows about a person in their note's "From <source>" section, linked
+    to the source's topic. Empty items: the section goes (a forgotten contact). Returns the note id."""
+    title = _clean(name, 40)
+    if not title:
+        return None
+    items = [_clean(i, 200) for i in items if _clean(i, 200)][:20]
+    now = time.time()
+    with _locked():
+        g = _load()
+        nid = f"semantic/people/{_slug(title)}"
+        if nid not in g["nodes"]:
+            if not items:
+                return None
+            nid = _node(g, "semantic", "person", title, "semantic/people", now)
+        said = g["nodes"][nid].setdefault("said", {})
+        if items:
+            said[source] = items
+            _touch(g, nid, now)
+            topic = _resolve(g, source, now)
+            if topic and topic != nid:
+                _reinforce(g, nid, topic, now, 1.0)
+        else:
+            said.pop(source, None)
+        _write_entity(g, nid, now)
+        _save(g)
+    return nid
+
+
 def link(a: str, b: str, why: str = "") -> dict:
     now = time.time()
     with _locked():
@@ -567,6 +599,10 @@ def recall(query: str = "", client: str = "", limit: int = 8) -> dict:
     except Exception:
         pass
     facts += [_notes_section(vault() / f"{x}.md") for x in ranked if x in nodes and nodes[x]["type"] == "fact"]
+    for x in seeds:  # what a person's chats told Rose (e.g. "From WhatsApp")
+        if x in nodes and nodes[x]["type"] == "person":
+            facts += [f"{nodes[x]['title']} ({src}): {i}" for src, items in (nodes[x].get("said") or {}).items()
+                      for i in items]
     titles = {nodes[x]["title"].lower() for x in seeds if x in nodes}
     recent = []
     for day in sorted((vault() / "episodes").glob("*.md"), reverse=True)[:3]:

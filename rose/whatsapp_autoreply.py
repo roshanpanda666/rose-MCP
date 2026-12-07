@@ -28,7 +28,8 @@ reply. Same gates as rules (no groups/unknown numbers, cooldowns, caps, lockdown
 
 Inbox and plans:
 
-* every incoming WhatsApp message (and what Rose or the owner sent back) goes into an inbox in STATE_PATH, even with
+* every incoming WhatsApp message (and what Rose or the owner sent back) goes into an inbox in STATE_PATH, and for
+  1:1 chats into the long-term memory in rose/talk.py (dated lines + facts, also in Rose's mind), even with
   auto-reply off (log-only polling every LOG_POLL_S), so "any messages for me?" works: the whatsapp_inbox tool;
 * in AI mode the model also says whether the chat set a plan with the owner (who, what, when). Rose never commits to
   it: she answers "let me check and confirm", tells the owner (push + a 📅 message in the shared Rose chat, through
@@ -477,6 +478,10 @@ def ai_reply(msg: dict, history: list[dict] | None = None, mode: str = "chat", n
         system += "\nLanguage: casual English first (a Hindi word at most), even if they write in Hindi."
         from rose import talk  # the owner's own style with this person, learned from his messages
         system += talk.prompt_block(talk.key(msg.get("number", ""), msg["title"]), msg["title"][:60])
+        live = [h for h in (history or []) if h.get("at")]  # older than the live conversation: long-term memory
+        system += talk.memory_block(talk.key(msg.get("number", ""), msg["title"]), msg["title"][:60],
+                                    before=min((h["at"] for h in live), default=time.time() - 600),
+                                    skip=[h["text"] for h in history or []] + msg["text"].split("\n"))
         system += "\n" + PLAN_RULE + "\n" + JSON_RULE
     convo = [{"role": "system", "content": named(system) + f"\nYou are chatting with: {msg['title'][:60]}."}]
     for h in (history or [])[-CONVO_KEEP:]:
@@ -894,6 +899,7 @@ def tick(dump: str | None = None, now: datetime | None = None) -> list[dict]:
                 _inbox_add(st, _chat_id(m), m["title"], "them", m["text"], ts, m["group"])
                 if not m["group"]:
                     talk.record(m["title"], m["number"], "them", m["text"], ts)
+                    talk.refresh_async(talk.key(m["number"], m["title"]), m["title"])  # live facts
                 _alert(st, m, vip, urgent, ts, push)
             rule = match(m, rule_list, now) if rule_list else None
             if rule is None:

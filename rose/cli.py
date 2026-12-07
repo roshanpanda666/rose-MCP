@@ -399,6 +399,48 @@ def cmd_mind(args) -> int:
     return 0
 
 
+def cmd_whatsapp(args) -> int:
+    """Rose's long-term WhatsApp memory from the terminal: log one message, import an exported chat, show a contact."""
+    import json as _json
+    import time as _time
+    from datetime import datetime as _dt
+
+    from rose import talk
+    from rose.common import ToolError
+    try:
+        if args.action == "log":
+            if not (args.who and args.text):
+                print('Usage: rose whatsapp log "<contact>" "<message>" [--me] [--number N] [--at "YYYY-MM-DD HH:MM"]')
+                return 1
+            at = _dt.strptime(args.at, "%Y-%m-%d %H:%M").timestamp() if args.at else _time.time()
+            if talk._skip(args.who, args.number):
+                print("Not stored: learning is off, or this contact is on the never-reply list.")
+                return 1
+            chat = talk.key(args.number, args.who)
+            talk.add(chat, args.who, "me" if args.me else "them", args.text, at, src="cli")
+            got = talk.update_facts(chat, args.who) if talk.facts_due(chat) else talk.facts(chat)
+            print(f"Stored ({'you' if args.me else args.who}, {talk._when(at)}). Facts: {len(got)}")
+        elif args.action == "import":
+            if not (args.who and args.me_name):
+                print('Usage: rose whatsapp import <export.txt> --me-name "<your name in the export>" '
+                      '[--contact NAME] [--number N] [--month-first]')
+                return 1
+            from pathlib import Path as _P
+            res = talk.import_export(_P(args.who).expanduser().read_text(encoding="utf-8", errors="replace"),
+                                     args.me_name, args.contact or "", args.number, args.month_first)
+            print(_json.dumps(res, indent=2, ensure_ascii=False))
+            if res["added"]:
+                talk.rebuild(res["chat"], res["contact"])
+                print("Facts:", _json.dumps(talk.update_facts(res["chat"], res["contact"]), indent=2, ensure_ascii=False))
+        else:
+            print(_json.dumps(talk.whatsapp_memory("show" if args.who else "stats", args.who or ""), indent=2,
+                              ensure_ascii=False))
+    except ToolError as e:
+        print(e)
+        return 1
+    return 0
+
+
 def cmd_memory(args) -> int:
     """Core memories (put into ROSE's instructions for every chat) can only be set here, on the laptop."""
     from rose.tools import memory
@@ -562,6 +604,17 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("lockdown", help="make ROSE read-only for everyone: on | off | status")
     p.add_argument("state", choices=["on", "off", "status"], nargs="?", default="status")
     p.set_defaults(fn=cmd_lockdown)
+    p = sub.add_parser("whatsapp", help="WhatsApp memory: log \"<who>\" \"<msg>\" | import <export.txt> --me-name X | show [who]")
+    p.add_argument("action", choices=["log", "import", "show"])
+    p.add_argument("who", nargs="?", default="", help="contact (log/show) or the export file (import)")
+    p.add_argument("text", nargs="?", default="", help="the message (log)")
+    p.add_argument("--me", action="store_true", help="log: you sent it (default: they did)")
+    p.add_argument("--number", default="", help="contact's phone number (keeps one memory per person)")
+    p.add_argument("--at", default="", help='log: when, "YYYY-MM-DD HH:MM" (default: now)')
+    p.add_argument("--me-name", default="", help="import: your name as it appears in the export")
+    p.add_argument("--contact", default="", help="import: the contact's name (default: the other sender)")
+    p.add_argument("--month-first", action="store_true", help="import: dates are MM/DD (US phones)")
+    p.set_defaults(fn=cmd_whatsapp)
     p = sub.add_parser("memory", help="core memories (in every chat's instructions): list | core \"<text>\"")
     p.add_argument("action", choices=["list", "core"], nargs="?", default="list")
     p.add_argument("text", nargs="?", default="")

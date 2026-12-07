@@ -128,3 +128,102 @@ def test_ai_reply_prompt_gets_his_style(monkeypatch):
     assert "SOUND LIKE SAM" in system and "OWNER_NAME" not in system and "chal theek" in system
     W.ai_reply({"title": "Raj", "number": "+919876543210", "text": "hi"}, mode="butler")
     assert "SOUND LIKE" not in sent["body"]["messages"][0]["content"]  # butler isn't the owner
+
+
+# ---------------- long-term memory: facts, earlier lines, terminal input ----------------
+
+EXPORT = """06/12/2026, 21:15 - Priya: exam on friday, so scared
+06/12/2026, 21:16 - Sam: you'll smash it
+it's just physics
+06/12/2026, 21:17 - Priya: <Media omitted>
+07/12/2026, 09:05 - Priya: thanks yaar
+"""
+
+
+def test_parse_export_android_and_iphone_formats():
+    msgs = talk.parse_export(EXPORT)
+    assert [(w, t) for w, t, _ in msgs] == [("Priya", "exam on friday, so scared"),
+                                            ("Sam", "you'll smash it\nit's just physics"), ("Priya", "thanks yaar")]
+    ios = talk.parse_export("[07/12/26, 9:05:12 PM] Priya: hi")
+    from datetime import datetime
+    assert ios[0][0] == "Priya" and datetime.fromtimestamp(ios[0][2]).hour == 21
+
+
+def test_import_once_refuses_groups_and_strangers():
+    res = talk.import_export(EXPORT, me="Sam")
+    assert (res["contact"], res["added"], res["yours"]) == ("Priya", 3, 1)
+    assert talk.import_export(EXPORT, me="Sam")["added"] == 0  # same file again: nothing new
+    with pytest.raises(ToolError):
+        talk.import_export(EXPORT + "07/12/2026, 09:06 - Ravi: me too\n", me="Sam")
+    with pytest.raises(ToolError):
+        talk.import_export(EXPORT, me="Nobody")
+
+
+def test_facts_written_cleaned_and_mirrored(monkeypatch):
+    talk.import_export(EXPORT, me="Sam")
+    chat = talk.key("", "Priya")
+    seen = {}
+
+    def fake(system, user):
+        seen["user"] = user
+        return '{"facts": ["Her physics exam is on Fri (said 2026-12-06)", "Her OTP is 482913", "  "]}'
+    monkeypatch.setattr(W, "_groq_text", fake)
+    mirrored = []
+    monkeypatch.setattr(talk, "_to_mind", lambda name, items: mirrored.append((name, items)))
+    assert not talk.facts_due(chat)  # 3 lines: not enough yet
+    monkeypatch.setattr(talk, "FACTS_EVERY", 3)
+    assert talk.facts_due(chat)
+    assert talk.update_facts(chat, "Priya") == ["Her physics exam is on Fri (said 2026-12-06)"]  # secrets dropped
+    assert "] OWNER_NAME: you'll smash it" in seen["user"] and "] Priya: thanks yaar" in seen["user"]
+    assert mirrored == [("Priya", ["Her physics exam is on Fri (said 2026-12-06)"])]
+    assert not talk.facts_due(chat)
+    monkeypatch.setattr(W, "_groq_text", lambda s, u: "")  # model down: old facts stay
+    assert talk.update_facts(chat, "Priya") == ["Her physics exam is on Fri (said 2026-12-06)"]
+    shown = talk.whatsapp_memory("show", "Priya")["contacts"][0]
+    assert shown["facts"] and shown["last_message"].startswith("2026-12-07")
+    talk.whatsapp_memory("forget", "Priya")
+    assert talk.facts(chat) == [] and mirrored[-1] == ("Priya", [])
+
+
+def test_memory_block_shows_older_lines_not_the_live_ones():
+    talk.import_export(EXPORT, me="Sam")
+    chat = talk.key("", "Priya")
+    block = talk.memory_block(chat, "Priya", before=9e12, skip=["thanks yaar"])
+    assert "MEMORY OF EARLIER CHATS WITH PRIYA" in block
+    assert "Priya: exam on friday" in block and "you: you'll smash it" in block
+    assert "thanks yaar" not in block
+    assert talk.memory_block(talk.key("", "Nobody"), "Nobody") == ""
+
+
+def test_ai_reply_prompt_gets_long_term_memory(monkeypatch):
+    talk.import_export(EXPORT, me="Sam")
+    sent = {}
+
+    class R:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": '{"reply": "how did the exam go?", "plan": ""}'}}]}
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", lambda url, json, **k: sent.setdefault("body", json) and R())
+    monkeypatch.setattr(W, "_groq", lambda: ("k", "m"))
+    W.ai_reply({"title": "Priya", "number": "", "text": "heyy"}, [])
+    system = sent["body"]["messages"][0]["content"]
+    assert "MEMORY OF EARLIER CHATS WITH PRIYA" in system and "exam on friday" in system
+    assert "Never mention Rose, AI, a bot" in system
+
+
+def test_mind_person_facts_section_and_recall(monkeypatch, tmp_path):
+    from rose import mind
+    monkeypatch.setattr(mind, "vault", lambda: tmp_path / "mind")
+    nid = mind.person_facts("Priya", ["Her exam is on Fri"])
+    note = (tmp_path / "mind" / f"{nid}.md").read_text()
+    assert "## From WhatsApp\n- Her exam is on Fri" in note
+    assert "Priya (WhatsApp): Her exam is on Fri" in mind.recall("Priya")["facts"]
+    mind.person_facts("Priya", [])
+    assert "From WhatsApp" not in (tmp_path / "mind" / f"{nid}.md").read_text()
+    assert mind.person_facts("Nobody", []) is None
