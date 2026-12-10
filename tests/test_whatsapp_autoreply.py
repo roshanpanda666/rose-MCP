@@ -192,8 +192,9 @@ def test_asked_if_bot_skips_only_that_question(env, monkeypatch, tmp_path):
     assert sent == [("+919000000002", "all good, you? 🙂")]     # no mute: the chat goes on
 
 
-def test_inbox_logs_with_autoreply_off_and_digest_marks_read(env):
+def test_inbox_logs_with_autoreply_off_and_digest_marks_read(env, monkeypatch):
     cfg, pushed, sent = env
+    monkeypatch.setattr(W.time, "time", lambda: T0.timestamp() + 60)  # inbox windows count from T0, not today
     cfg["whatsapp_autoreply_enabled"] = False             # nothing answers, but the inbox still fills
     W.tick("", T0)
     W.tick(rec("919000000004@s.whatsapp.net", "Sambit", "Sticker", MS0 + 1000), T0)
@@ -226,11 +227,11 @@ def test_plan_is_told_to_owner_once_and_his_answer_is_remembered(env, monkeypatc
     assert len(sent) == 3
     assert len(notices) == 1 and "Maa will meet you today at 18:30" in notices[0] and "Maa" in notices[0]
     assert [p for p in pushed if "plan" in p[0]][0][1].startswith("Maa will meet you today at 18:30")
+    monkeypatch.setattr(W.time, "time", lambda: T0.timestamp() + 60)  # plans show for 24 h after T0
     W.note_sent("Maa", "+91 90000 00002", "sorry maa, free at 7.30")   # the owner answers via phone_message
     st = W._load()
     assert st["convo"]["+919000000002"][-1]["text"] == "sorry maa, free at 7.30"
     assert st["plans"]["+919000000002"]["answered"]
-    monkeypatch.setattr(W.time, "time", lambda: T0.timestamp() + 60)  # plans show for 24 h after T0
     chat = W.whatsapp_inbox()["chats"][0]
     assert chat["chat"] == "Maa" and "you answered" in chat["plan"]
     assert [x["who"] for x in chat["messages"]][-2:] == ["rose", "me"]
