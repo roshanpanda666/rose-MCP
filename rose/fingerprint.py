@@ -842,9 +842,19 @@ def _approved(aid: str, key_name: str, how: str) -> dict:
     """A fingerprint check passed: claim the approval, open the window, run the call once."""
     rec = _claim(aid)
     _event("fingerprint_ok", rec["tool"], rec["caller"], passkey=key_name, how=how)
-    if rec.get("window_minutes") and (not rec.get("fresh") or rec.get("session")) and not rec.get("test"):
-        open_window(rec["caller"], aid)
+    _grant_window(rec)
     return _execute(rec, how)
+
+
+def _grant_window(rec: dict) -> None:
+    """Open the window the approval page promised ("approving also lets ... for N minutes") for the caller
+    that asked. Called right after the approval is claimed and before the parked call runs, so the window
+    is granted even when that call then fails. Lost-phone and test approvals promise none and open none."""
+    if not rec.get("window_minutes") or rec.get("test") or rec.get("lost") or lost_armed():
+        return
+    if rec.get("fresh") and not rec.get("session"):
+        return
+    open_window(rec["caller"], rec["id"])
 
 
 def _pending_fp(aid: str) -> dict:
@@ -1143,7 +1153,8 @@ def _fallback_wait(aid: str, key: str) -> None:
     _event("fallback_ok", rec["tool"], rec["caller"])
     _notify_push("ROSE laptop fallback approved", f"{rec['caller']} ran {rec['tool']} (passphrase + key press).",
                  "high", "warning")
-    _execute(rec, "laptop fallback")  # one-shot: never opens a window
+    _grant_window(rec)  # passphrase + key press on the laptop: the same window a fingerprint opens
+    _execute(rec, "laptop fallback")
 
 
 def local_physical_check(passphrase: str, prompt=print) -> bool:

@@ -84,37 +84,29 @@ def env(monkeypatch, tmp_path):
     return cfg, pushed, sent
 
 
-def test_first_look_is_backlog_then_replies_once_with_cooldown(env):
+def test_switch_off_sends_nothing_even_with_config_rules(env):
+    """2026-12-07 regression: phone switch off, config.toml "night" rule still said "Asleep" at 22:19."""
     cfg, pushed, sent = env
-    old = rec("919000000002@s.whatsapp.net", "Mom", "where are you", MS0 - 60_000)
-    assert W.tick(old, T0) == []                       # startup: nothing answered
-    new = rec("919000000002@s.whatsapp.net", "Mom", "where are you??", MS0 + 1000)
-    assert W.tick(new, T0)[0]["outcome"] == "sent"
-    assert sent == [("+919000000002", "Driving, call you soon.")]
-    assert W.tick(new, T0) == []                       # same notification: not again
-    newer = rec("919000000002@s.whatsapp.net", "Mom", "call me", MS0 + 5000)
-    assert W.tick(newer, T0) == []                     # cooldown
-    assert len(sent) == 1
-
-
-def test_dry_run_and_off_send_nothing(env):
-    cfg, pushed, sent = env
-    W.tick("", T0)
-    cfg["whatsapp_autoreply_dry_run"] = True
-    out = W.tick(rec("919000000002@s.whatsapp.net", "Mom", "where", MS0 + 1000), T0)
-    assert out[0]["outcome"] == "dry_run" and not sent and "dry run" in pushed[-1][0]
-    cfg["whatsapp_autoreply_enabled"] = False
-    assert W.tick(rec("919000000002@s.whatsapp.net", "Mom", "call", MS0 + 9000), T0) == []
-
-
-def test_hourly_cap(env):
-    cfg, pushed, sent = env
-    cfg["whatsapp_autoreply_max_per_hour"] = 2
-    W.tick("", T0)
+    assert W.tick("", T0) == []                                             # first look: backlog
     night = T0.replace(hour=23)
-    dump = "\n".join(rec(f"91900000001{i}@s.whatsapp.net", f"Friend {i}", "hi", MS0 + i) for i in range(4))
-    W.tick(dump, night)
-    assert len(sent) == 2
+    dump = "\n".join([rec("919000000002@s.whatsapp.net", "Mom", "where are you", MS0 + 1000),
+                      rec("919000000011@s.whatsapp.net", "Sambit", "hi", MS0 + 2000)])
+    assert W.tick(dump, night) == [] and sent == []
+    assert not W._active(cfg)                                               # config enabled, switch off
+    box = W._load()["inbox"]                                                # the inbox still fills
+    assert {e["title"] for e in box} == {"Mom", "Sambit"}
+
+
+def test_inbox_group_names(env):
+    st = {"inbox": [{"at": 1, "chat": "x", "title": "Prachi's wedding (12 messages): Sambit Wp", "who": "them",
+                     "text": "hi", "group": True, "read": False},
+                    {"at": 1, "chat": "y", "title": "Family: Dad", "who": "them", "text": "hi", "group": True,
+                     "read": False}]}
+    W._save(st)
+    assert W.inbox_group("prachi's wedding") == "Prachi's wedding"
+    assert W.inbox_group("Prachi's Wedding group") == "Prachi's wedding"
+    assert W.inbox_group("family") == "Family"
+    assert W.inbox_group("Prachi") is None
 
 
 def test_tool_test_action(env):

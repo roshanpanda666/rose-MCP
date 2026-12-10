@@ -12,6 +12,7 @@ CONTACTS = {
     "Rahul Office": {"name": "Rahul Office", "numbers": ["+911234567890"], "primary": ""},
     "Mom": {"name": "Mom", "numbers": ["+919000000001", "+919000000002"], "primary": "+919000000002"},
     "Priya": {"name": "Priya", "numbers": ["+919111111111", "+919222222222"], "primary": ""},
+    "Prachi's Dad": {"name": "Prachi's Dad", "numbers": ["+919333333333"], "primary": ""},
 }
 
 
@@ -40,6 +41,28 @@ def test_resolve(ph):
         A._resolve("priya")
     with pytest.raises(ToolError, match="No contact"):
         A._resolve("zzz qqq")
+
+
+def test_similar_name_is_never_sent_to(ph, monkeypatch):
+    """2026-12-07 regression: "Prachi's wedding" (a group) went to the contact "Prachi's Dad"."""
+    from rose import whatsapp_autoreply as W
+    monkeypatch.setattr(W, "inbox_group", lambda who: None)
+    monkeypatch.setattr(W, "inbox_contact", lambda who: None)
+    with pytest.raises(ToolError, match="Similar names: Prachi's Dad"):
+        A._resolve("Prachi's wedding")
+    with pytest.raises(ToolError, match="No contact named"):
+        A.phone_message("Prachi's wedding", "gift ideas", confirm=True)
+    assert ph == []                                                       # nothing opened on the phone
+    assert A._resolve("prachi's dad")[0] == "Prachi's Dad"
+    assert [p["name"] for p in A.phone_contacts("Prachi's wedding")] == ["Prachi's Dad"]  # search stays fuzzy
+
+
+def test_group_is_refused(ph, monkeypatch):
+    from rose import whatsapp_autoreply as W
+    monkeypatch.setattr(W, "inbox_group", lambda who: "Prachi's wedding")
+    with pytest.raises(ToolError, match="is a WhatsApp group"):
+        A.phone_message("Prachi's wedding", "gift ideas", confirm=True)
+    assert ph == []
 
 
 def test_call_needs_confirm_then_calls(ph):

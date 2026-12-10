@@ -369,7 +369,8 @@ def _is(m: dict, names: list[str]) -> bool:
 
 
 def _active(cfg: dict) -> bool:
-    return bool(cfg.get("whatsapp_autoreply_enabled", False)) or bool(switch().get("on"))
+    """Replies go out only while the phone app's switch is on (config rules never send on their own)."""
+    return bool(switch().get("on"))
 
 
 def _clean_ai(text: str) -> str:
@@ -770,6 +771,31 @@ def inbox_contact(who: str) -> tuple[str, str] | None:
     return None
 
 
+def _group_name(title: str) -> str:
+    """"Family (3 messages): Dad" / "Family: Dad" -> "Family"."""
+    return re.split(r" \(\d+ messages?\)|: ", title, maxsplit=1)[0].strip()
+
+
+def inbox_group(who: str) -> str | None:
+    """The WhatsApp group called `who` ("Prachi's wedding", "prachi's wedding group") if the inbox has seen
+    it, else None. phone_message can't send to groups, so it refuses instead of picking a similar contact."""
+    want = " ".join(who.split()).casefold()
+    if want.endswith(" group"):
+        want = want[:-6].strip()
+    if not want:
+        return None
+    try:
+        box = _load().get("inbox", [])
+    except Exception:
+        return None
+    for e in box:
+        if e.get("group"):
+            name = _group_name(str(e.get("title", "")))
+            if name.casefold() == want:
+                return name
+    return None
+
+
 def note_sent(name: str, number: str, text: str) -> None:
     """phone_message sent `text` to this contact on WhatsApp (the owner's own words): add it to the chat's
     conversation, so Rose's next auto-reply there knows it, and to the inbox; the chat's plan is answered."""
@@ -860,9 +886,9 @@ def tick(dump: str | None = None, now: datetime | None = None) -> list[dict]:
     from rose import guard
     if guard.lockdown():
         return []
-    rule_list, problems = rules(cfg) if cfg.get("whatsapp_autoreply_enabled", False) else ([], [])
-    if problems:
-        _log({"event": "wa_autoreply_bad_rules", "problems": problems[:5]})
+    # The phone app's switch is the only on/off for sending: off = nothing is sent, whatever config.toml's
+    # whatsapp_autoreply_rules say (2026-12-07: a config "night" rule kept answering after the switch went off).
+    rule_list: list[dict] = []
     sw = switch()
     if sw.get("on"):  # the phone app's switch: Rose answers everyone herself, in the chosen mode
         rule_list = [{**AI_RULE, "mode": sw["mode"], "note": sw["note"], "name": f"ai-{sw['mode']}",
@@ -965,7 +991,7 @@ def loop() -> None:
             was_switch = sw
             from rose.push import push
             push("Rose answers WhatsApp: " + ("ON" if sw else "OFF"),
-                 "Rose now replies to your WhatsApp messages herself." if sw else "Auto-replies are back to your rules.",
+                 "Rose now replies to your WhatsApp messages herself." if sw else "Rose won't send any WhatsApp replies.",
                  tags="robot")
             _log({"event": "wa_autoreply_switch", "on": sw, "by": switch().get("by", "")})
         try:
@@ -1009,7 +1035,8 @@ def whatsapp_autoreply(action: Literal["status", "test"] = "status", sender: str
         return {"would_reply": bool(r), "rule": r["name"] if r else None, "reply": r["reply"] if r else None,
                 "note": "Groups and unknown numbers (unless include_unknown) never get replies."}
     st = _load()
-    return {"enabled": bool(cfg.get("whatsapp_autoreply_enabled", False)),
+    return {"enabled": bool(switch().get("on")),
+            "config_rules": "ignored: only the phone app's switch turns replies on",
             "rose_answers": bool(switch().get("on")),
             "dry_run": bool(cfg.get("whatsapp_autoreply_dry_run", True)),
             "max_per_hour": int(cfg.get("whatsapp_autoreply_max_per_hour", DEFAULT_MAX_PER_HOUR)),

@@ -179,7 +179,7 @@ def _contacts_uncached() -> dict[str, dict]:
     return people
 
 
-def _find(who: str, people: dict[str, dict]) -> list[dict]:
+def _find(who: str, people: dict[str, dict], fuzzy: bool = True) -> list[dict]:
     q = re.sub(r"\s+", " ", who.strip().lower())
     names = list(people)
     exact = [n for n in names if n.lower() == q]
@@ -190,6 +190,8 @@ def _find(who: str, people: dict[str, dict]) -> list[dict]:
     if contains:
         starts = [n for n in contains if n.lower().startswith(q)]
         return [people[n] for n in (starts if len(starts) == 1 else contains)]
+    if not fuzzy:
+        return []
     close = difflib.get_close_matches(q, [n.lower() for n in names], n=5, cutoff=0.72)
     return [people[n] for n in names if n.lower() in close]
 
@@ -205,9 +207,16 @@ def _resolve(who: str) -> tuple[str, str]:
     """(display name, +E.164 number) for a contact name or a number; ToolError if unclear."""
     if re.fullmatch(r"[\d\s()+-]{7,}", who.strip()):
         return who.strip(), _norm_number(who)
-    hits = _find(who, _contacts())
+    people = _contacts()
+    # Exact name or all words in the name only: a merely similar name is never used to call or send
+    # (2026-12-07: "Prachi's wedding" went to the contact "Prachi's Dad").
+    hits = _find(who, people, fuzzy=False)
     if not hits:
-        raise ToolError(f"No contact like '{who}' on the phone. phone_contacts searches them.")
+        close = _find(who, people)
+        hint = (" Similar names: " + "; ".join(p["name"] for p in close[:5]) + ". Don't pick one yourself: ask "
+                "the user who they meant.") if close else " phone_contacts searches them."
+        raise ToolError(f"No contact named '{who}' on the phone. Nothing was sent. If it's a WhatsApp group, "
+                        f"groups can't be messaged yet: tell the user.{hint}")
     if len(hits) > 1:
         raise ToolError("Several contacts match: " + "; ".join(f"{p['name']} ({', '.join(p['numbers'][:2])})"
                                                                 for p in hits[:6]) + ". Ask the user which one.")
@@ -223,7 +232,7 @@ def _resolve(who: str) -> tuple[str, str]:
 # ---------------- call / message ----------------
 
 def phone_call(who: str, confirm: bool = False) -> str:
-    """Call a contact (name, fuzzy) or number from the phone. Needs confirm=true (pass it when the user asked)."""
+    """Call a contact (name: exact, or all its words) or number from the phone. Needs confirm=true (pass it when the user asked)."""
     name, number = _resolve(who)
     if not confirm:
         raise ToolError(f"This calls {name} ({number}). If the user asked for it, call again with confirm=true.")
@@ -245,8 +254,8 @@ def _find_node(nodes, ids=(), descs=(), texts=()):
 
 
 def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool = False) -> str:
-    """Send a message to a contact (name, fuzzy) or number: app whatsapp (default) or sms. Opens the chat with the
-    text, checks it, taps Send, checks it went. Needs confirm=true (pass it when the user asked)."""
+    """Send a message to ONE person: contact name exactly as the user said it, or a number; app whatsapp
+    (default) or sms. Groups can't be messaged: say so, never pick a similar name. Needs confirm=true."""
     message = message.strip()
     if not message:
         raise ToolError("Give the message text.")
@@ -258,6 +267,10 @@ def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool =
     hit = None
     if app == "whatsapp":  # someone who just texted: answer the exact chat they wrote from
         from rose import whatsapp_autoreply
+        group = whatsapp_autoreply.inbox_group(who)
+        if group:
+            raise ToolError(f"'{group}' is a WhatsApp group. phone_message can only send to one person, so nothing "
+                            "was sent. Tell the user to post it in the group themselves.")
         hit = whatsapp_autoreply.inbox_contact(who)
     name, number = hit or _resolve(who)
     if not confirm:

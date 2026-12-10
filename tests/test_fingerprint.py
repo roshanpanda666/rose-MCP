@@ -384,7 +384,38 @@ def test_fallback_needs_passphrase_and_physical_key(fpmode, monkeypatch):
     pressed["ok"] = True
     rec = fp.fallback_start(aid, fpmode["passphrase"], wait=True)
     assert rec["status"] == "done" and calls == ["f"]
-    assert not fp.window_active("Claude (test)")  # fallback approvals are one-shot
+    assert fp.window_active("Claude (test)")  # the promised window opens, as with a fingerprint
+
+
+def test_fallback_approval_grants_promised_session_even_when_action_fails(fpmode, settings, monkeypatch):
+    """The approval says 'approving also lets <caller> use every ROSE tool for 20 minutes': approving it
+    with the laptop fallback must open that session for the same caller, even when the approved call fails
+    (e.g. click_on_screen while the approval page itself is the active window)."""
+    monkeypatch.setattr(physkey, "wait_for_key", lambda key, timeout: True)
+    settings(fingerprint_app_session_minutes=20, fingerprint_trusted_clients=["Phone app", "Claude (test)"])
+
+    def broken_click(target: str = "") -> str:
+        raise ToolError("nothing to click: the approval page is the active window")
+    click = guard.guarded("click_on_screen", broken_click, read_only=False)
+    focus = guard.guarded("focus_window", lambda window="": f"focused {window}", read_only=False)
+    parked = click("OK")
+    assert parked["status"] == "approval_required" and "20 minutes" in parked["action"]
+    rec = fp.fallback_start(parked["approval_id"], fpmode["passphrase"], wait=True)
+    assert rec["status"] == "failed"
+    assert fp.window_active("Claude (test)", read_only=False)
+    assert focus("0x1") == "focused 0x1"  # the very next calls run without asking again
+    with pytest.raises(ToolError, match="nothing to click"):
+        click("OK")
+    fpmode["who"]["c"] = "Other client"  # other sessions still need their own approval
+    assert focus("0x1")["status"] == "approval_required"
+
+
+def test_fingerprint_approval_grants_window_even_when_action_fails(fpmode):
+    def broken(window: str = "") -> str:
+        raise RuntimeError("boom")
+    tool = guard.guarded("focus_window", broken, read_only=False)
+    rec = _approve(fpmode["authn"], tool("w")["approval_id"])
+    assert rec["status"] == "failed" and fp.window_active("Claude (test)", read_only=False)
 
 
 def test_lost_mode_ignores_lock_and_needs_fallback(fpmode, phone, monkeypatch):
