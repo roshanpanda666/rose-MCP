@@ -8,10 +8,14 @@ on stdin for UserPromptSubmit, Notification and Stop. Each call:
 * writes ~/rose/claude_state.json: {"state": "busy"|"waiting"|"done", "project", "message", "session_id", "ts"}
   (the phone app, desktop avatar and activity log read these two files: keep the format)
 * pushes to the phone: Stop -> "Claude finished", Notification (permission / question) -> "Claude needs you".
+* shares memory with Rose (claude_memory_capture / claude_memory_context): on Stop the prompt and Claude's reply go
+  into Rose's mind (conversations/<day>.md, secrets scrubbed), and on UserPromptSubmit Rose's matching memories
+  (facts, people, recipes, earlier conversations) are handed to Claude as additional context, so neither Claude
+  nor Rose asks the user the same thing twice. This is the hook's only stdout.
 
 The hook must never slow down or break Claude Code: only rose.config is imported up front (no mcp), the
 files are written synchronously, the push happens in a detached child, stdout stays empty and the exit
-code is always 0. Headless/SDK runs (Forge, `claude -p`, ROSE's own background jobs) are ignored, Stop
+code is always 0 (memory context is skipped if Rose takes over CONTEXT_WAIT seconds). Headless/SDK runs (Forge, `claude -p`, ROSE's own background jobs) are ignored, Stop
 within ~20 s of the prompt doesn't push, and pushes are rate-limited per session.
 
 `rose claude-hooks install|uninstall|status [--settings PATH]` merges these hooks into ~/.claude/settings.json.
@@ -40,6 +44,8 @@ QUIET_NOTIFICATIONS = {"idle_prompt", "auth_success"}
 TAIL_BYTES = 256 * 1024
 MAX_STDIN = 2 * 1024 * 1024
 EVENTS_MAX_BYTES = 5 * 1024 * 1024  # rotate the jsonl once it gets big (keeps one .1 copy)
+CONTEXT_WAIT = 1.5  # seconds the prompt hook waits for Rose's memory before letting the prompt go without it
+PROMPT_KEEP = 4000  # prompt characters kept in the hook state until the reply comes
 
 
 def _cfg() -> dict:
@@ -49,7 +55,9 @@ def _cfg() -> dict:
         c = {}
     return {"push": bool(c.get("claude_push_enabled", True)),
             "min_task": float(c.get("claude_push_min_task_s", 20)),
-            "gap": float(c.get("claude_push_min_gap_s", 60))}
+            "gap": float(c.get("claude_push_min_gap_s", 60)),
+            "capture": bool(c.get("claude_memory_capture", True)),
+            "context": bool(c.get("claude_memory_context", True))}
 
 
 def headless(env: dict | None = None) -> bool:
@@ -130,8 +138,13 @@ def _hook_state(update, now: float) -> dict:
 
 def handle(event: str, payload: dict, env: dict | None = None, now: float | None = None) -> dict | None:
     """Record one hook event. Returns the push to send ({title, message, priority, tags}) or None."""
+    return handle_full(event, payload, env, now)[0]
+
+
+def handle_full(event: str, payload: dict, env: dict | None = None, now: float | None = None) -> tuple[dict | None, dict | None]:
+    """handle(), plus the exchange to keep in Rose's memory on Stop ({client, project, prompt, reply, ts}) or None."""
     if event not in HOOK_EVENTS or headless(env):
-        return None
+        return None, None
     now = time.time() if now is None else now
     sid = str(payload.get("session_id") or "")
     cwd = str(payload.get("cwd") or "")
@@ -147,6 +160,7 @@ def handle(event: str, payload: dict, env: dict | None = None, now: float | None
         text = str(payload.get("last_assistant_message") or "") or \
             last_assistant_text(str(payload.get("transcript_path") or ""))
         summary = _one_line(text)
+    reply = text if event == "Stop" else ""
     ROSE_HOME.mkdir(parents=True, exist_ok=True)
     _append_event({"ts": now, "event": event, "session_id": sid, "cwd": cwd, "project": project,
                    "summary": summary, "message": message})
@@ -163,7 +177,12 @@ def handle(event: str, payload: dict, env: dict | None = None, now: float | None
         s["seen"] = now
         if event == "UserPromptSubmit":
             s["prompt_ts"] = now
+            if cfg["capture"]:  # kept (private, ROSE_HOME) until the reply comes, then moved into Rose's memory
+                s["prompt"] = str(payload.get("prompt") or "")[:PROMPT_KEEP]
             return
+        if event == "Stop" and s.get("prompt"):
+            decision["exchange"] = {"client": "Claude Code", "project": project, "prompt": s.pop("prompt"),
+                                    "reply": reply, "ts": now}
         if quiet or not cfg["push"]:
             return
         if event == "Stop" and now - s.get("prompt_ts", 0) < cfg["min_task"]:
@@ -176,18 +195,20 @@ def handle(event: str, payload: dict, env: dict | None = None, now: float | None
         decision["push"] = True
 
     _hook_state(upd, now)
-    if not decision:
-        return None
+    exchange = decision.get("exchange")
+    if not decision.get("push"):
+        return None, exchange
     where = project or "Claude Code"
     if event == "Stop":
-        return {"title": f"✅ Claude finished in {where}", "message": summary or "Done.",
-                "priority": "default", "tags": "white_check_mark"}
-    return {"title": _one_line(f"⏳ Claude needs you in {where}: {message or 'waiting for you'}", 200),
-            "message": message or "Claude Code is waiting for you.", "priority": "high", "tags": "hourglass"}
+        return ({"title": f"✅ Claude finished in {where}", "message": summary or "Done.",
+                 "priority": "default", "tags": "white_check_mark"}, exchange)
+    return ({"title": _one_line(f"⏳ Claude needs you in {where}: {message or 'waiting for you'}", 200),
+             "message": message or "Claude Code is waiting for you.", "priority": "high", "tags": "hourglass"}, exchange)
 
 
-def _push_detached(p: dict) -> None:
-    """Send the push from a detached child so the hook returns at once (push() uses a thread + httpx)."""
+def _push_detached(p: dict | None, exchange: dict | None = None) -> None:
+    """Send the push and keep the exchange in Rose's memory from a detached child, so the hook returns at once
+    (push() uses a thread + httpx; the mind takes a file lock)."""
     try:
         if os.fork():
             return
@@ -200,8 +221,15 @@ def _push_detached(p: dict) -> None:
             os.dup2(fd, i)  # don't hold Claude Code's stdout/stderr pipes open
         import threading
 
-        from rose.push import push
-        push(p["title"], p["message"], priority=p["priority"], tags=p["tags"])
+        if exchange:
+            try:
+                from rose import mind
+                mind.remember_exchange(**exchange)
+            except Exception:
+                pass
+        if p:
+            from rose.push import push
+            push(p["title"], p["message"], priority=p["priority"], tags=p["tags"])
         for t in threading.enumerate():
             if t is not threading.main_thread():
                 t.join(15)
@@ -209,17 +237,44 @@ def _push_detached(p: dict) -> None:
         os._exit(0)
 
 
+def memory_context(prompt: str, env: dict | None = None, wait: float = CONTEXT_WAIT) -> str:
+    """Rose's memory for a new prompt (rose.mind.context_for), or "" if it is off, headless, empty or slow."""
+    if headless(env) or not _cfg()["context"] or len(prompt.strip()) < 3:
+        return ""
+    import threading
+    out: list[str] = []
+
+    def work():
+        try:
+            from rose import mind
+            if mind.enabled():
+                out.append(mind.context_for(prompt))
+        except Exception:
+            pass
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(wait)
+    return out[0] if out else ""
+
+
 def hook_main(event: str, stdin=None) -> int:
-    """Entry point for the hook command. Never fails, never writes stdout."""
+    """Entry point for the hook command. Never fails. Writes stdout only for Rose's memory context
+    (UserPromptSubmit: {"hookSpecificOutput": {"hookEventName", "additionalContext"}})."""
     try:
         raw = (stdin or sys.stdin).read(MAX_STDIN)
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             payload = {}
         event = event or str(payload.get("hook_event_name") or "")
-        p = handle(event, payload)
-        if p:
-            _push_detached(p)
+        p, exchange = handle_full(event, payload)
+        if p or exchange:
+            _push_detached(p, exchange)
+        if event == "UserPromptSubmit":
+            ctx = memory_context(str(payload.get("prompt") or ""))
+            if ctx:
+                sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                                    "additionalContext": ctx}}))
+                sys.stdout.flush()
     except Exception as e:  # noqa: BLE001 - a hook must never break Claude Code
         try:
             sys.stderr.write(f"rose claude-hook: {type(e).__name__}: {e}\n")

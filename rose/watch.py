@@ -409,6 +409,10 @@ def _watching() -> list[str]:
     if cfg.get("proactive_enabled", True):
         out += ["upcoming meetings (calendar)", "failed CI runs on recently pushed repos", "phone battery",
                 f"break reminders (every {cfg.get('break_reminder_minutes', 120)} min of activity)"]
+    if cfg.get("standup_push_time", "19:45"):
+        out.append(f"daily standup to the phone ({cfg.get('standup_push_time')})")
+    if cfg.get("mind_consolidate_time", "03:30"):
+        out.append(f"nightly memory tidy-up ({cfg.get('mind_consolidate_time')})")
     if cfg.get("failure_report_day", "mon"):
         out.append(f"weekly failure report ({cfg.get('failure_report_day')} {cfg.get('failure_report_time')})")
     try:
@@ -530,6 +534,11 @@ def run() -> int:
             _safe("triggers", triggers.tick, state)
             from rose import failures, proactive
             _safe("proactive", proactive.tick, state)
+            from rose import mind
+            if mind.consolidate_due(state):
+                threading.Thread(target=_safe, args=("mind_consolidate", mind.consolidate), daemon=True).start()
+            if activity.standup_due(state):
+                threading.Thread(target=_safe, args=("standup", activity.send_standup), daemon=True).start()
             if failures.weekly_due(state):
                 threading.Thread(target=_safe, args=("failure_report", failures.send_weekly), daemon=True).start()
             if now - state.get("last_cleanup", 0) >= 86400:

@@ -223,7 +223,7 @@ def test_mind_person_facts_section_and_recall(monkeypatch, tmp_path):
     nid = mind.person_facts("Priya", ["Her exam is on Fri"])
     note = (tmp_path / "mind" / f"{nid}.md").read_text()
     assert "## From WhatsApp\n- Her exam is on Fri" in note
-    assert "Priya (WhatsApp): Her exam is on Fri" in mind.recall("Priya")["facts"]
+    assert "Priya (WhatsApp): Her exam is on Fri" in mind.recall("Priya")["from_chats"]
     mind.person_facts("Priya", [])
     assert "From WhatsApp" not in (tmp_path / "mind" / f"{nid}.md").read_text()
     assert mind.person_facts("Nobody", []) is None

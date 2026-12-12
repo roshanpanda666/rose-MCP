@@ -393,3 +393,119 @@ def claude_job_status(job_id: str = "") -> dict:
     return {"jobs": [{"job_id": m["id"], "status": m["status"], "project": Path(m["cwd"]).name,
                       "task": m["task"][:120], "started": time.strftime("%Y-%m-%d %H:%M", time.localtime(m["started"])),
                       "summary": (m.get("error") or m.get("result") or "")[:160]} for m in rows[:10]]}
+
+
+# ---------------- following up a VS Code session ----------------
+
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+READ_TAIL = 2 * 1024 * 1024  # transcript bytes read from the end
+
+
+def _transcript_tail(path: Path) -> list[dict]:
+    """The transcript's last records (JSONL; the first, cut line is skipped)."""
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        f.seek(max(0, size - READ_TAIL))
+        lines = f.read().decode("utf-8", errors="replace").splitlines()
+    out = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            out.append(rec)
+    return out
+
+
+def _brief(value, n: int = 300) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _session_state(sid: str) -> dict:
+    """Latest hook event for this session from ~/rose/claude_events.jsonl (busy / waiting / done)."""
+    from rose import claude_events
+    try:
+        tail = claude_events.EVENTS_PATH.read_bytes()[-512 * 1024:].decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    for line in reversed(tail):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("session_id") == sid and e.get("event") in claude_events.STATES:
+            return {"state": claude_events.STATES[e["event"]],
+                    "since": time.strftime("%H:%M:%S", time.localtime(e.get("ts", 0))),
+                    **({"waiting_for": e["message"]} if e["event"] == "Notification" and e.get("message") else {})}
+    return {}
+
+
+def _git_changes(folder: Path) -> list[str]:
+    try:
+        out = run(["git", "-C", str(folder), "status", "--porcelain", "--untracked-files=all"], timeout=10)
+    except ToolError:
+        return []
+    return [line for line in out.decode(errors="replace").splitlines() if line.strip()][:60]
+
+
+def claude_session_read(project: str = "", session_id: str = "") -> dict:
+    """Follow up a hand_to_claude (VS Code) task: Claude Code's last reply, tool calls waiting for approval, files
+    it edited and the repo's uncommitted changes. project: ~/0x name (default: front VS Code window/recent);
+    session_id: default the newest session there."""
+    folder = _resolve_folder(project)
+    sid = session_id.strip() or latest_session(folder)
+    if not sid:
+        raise ToolError(f"No Claude Code session for {folder.name} yet.")
+    if not SESSION_RE.match(sid):
+        raise ToolError("Invalid session id.")
+    path = session_dir(folder) / f"{sid}.jsonl"
+    if not path.is_file():
+        raise ToolError(f"No Claude Code session {sid[:8]} in {folder.name}.")
+    recs = _transcript_tail(path)
+
+    reply, uses, answered, edited, prompt = "", {}, set(), [], ""
+    for rec in recs:
+        msg = rec.get("message") or {}
+        content = msg.get("content")
+        if rec.get("type") == "user":
+            if isinstance(content, str) and content.strip():
+                prompt = content
+            for c in content if isinstance(content, list) else []:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("type") == "tool_result":
+                    answered.add(c.get("tool_use_id"))
+                elif c.get("type") == "text" and c.get("text", "").strip() and not rec.get("isMeta"):
+                    prompt = c["text"]
+        elif rec.get("type") == "assistant" and isinstance(content, list):
+            text = "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
+            if text.strip():
+                reply = text.strip()
+            for c in content:
+                if isinstance(c, dict) and c.get("type") == "tool_use":
+                    uses[c.get("id")] = c
+                    fp = (c.get("input") or {}).get("file_path") or (c.get("input") or {}).get("notebook_path")
+                    if c.get("name") in EDIT_TOOLS and fp:
+                        rel = os.path.relpath(fp, folder) if str(fp).startswith(str(folder)) else str(fp)
+                        if rel not in edited:
+                            edited.append(rel)
+
+    state = _session_state(sid)
+    pending = [{"tool": u.get("name"), "input": _brief(u.get("input"))}
+               for i, u in uses.items() if i not in answered]
+    if state.get("state") != "waiting":
+        pending = pending[-1:] if state.get("state") == "busy" else []  # busy: at most the running call
+    out = {"project": folder.name, "folder": str(folder), "session_id": sid,
+           "updated": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(path.stat().st_mtime)),
+           **state, **({"last_prompt": _brief(prompt, 300)} if prompt.strip() else {}), "last_reply": reply[-4000:] or "(no reply yet)",
+           "edited_files": edited[-40:], "git_changes": _git_changes(folder)}
+    if state.get("state") == "waiting":
+        out["pending_approvals"] = pending or [{"tool": "?", "input": state.get("waiting_for", "")}]
+        out["next"] = ("Claude Code is waiting for the user in VS Code. Tell them what it asks; they answer there "
+                       "(or from the phone's live screen).")
+    elif pending:
+        out["running"] = pending
+    return out

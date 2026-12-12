@@ -86,6 +86,11 @@ DEFAULT_FRESH = ["phone_call", "phone_message", "phone_call_control", "webcam_ca
                  "phone_photo", "phone_mic_record", "mic_live_start"]
 # Never gated: reading an approval's status, and switching a live feed OFF (only ever reduces access).
 ALWAYS_ALLOWED = {"check_approval", "webcam_live_stop", "screen_live_stop", "mic_live_stop"}
+# Read tier: read-only tools (list, read, status, search) run without a fingerprint, as long as the phone isn't
+# locked and lost-phone mode is off. These reads stay gated even so: they capture the screen, clipboard or camera,
+# or send text to outside services (OPEN_WORLD_READS, ALWAYS_APPROVE and the fresh tools are added at call time).
+GATED_READS = {"clipboard_read", "clipboard_history", "find_on_screen", "screen_elements", "screen_frame",
+               "screen_ocr", "take_screenshot", "phone_screenshot", "phone_ui_list", "whatsapp_autoreply"}
 STREAM_OF_FRAME = {"webcam_live_frame": "webcam_live_stream", "screen_frame": "screen_live_stream"}
 STREAM_OF_STOP = {"webcam_live_stop": "webcam_live_stream", "screen_live_stop": "screen_live_stream"}
 LIVE_FRAMES = set(STREAM_OF_FRAME)
@@ -716,6 +721,17 @@ def _usable(state: str, who: str, read_only: bool, fresh: bool = False) -> bool:
     return False
 
 
+def free_read(name: str, read_only: bool, fresh: bool) -> bool:
+    """A read-only call that needs no fingerprint (fingerprint_free_reads, default on). Anything that sends,
+    writes, deletes or stops something is not read-only, so it still asks; so do captures and outside services."""
+    cfg = load_config()
+    if not read_only or fresh or not cfg.get("fingerprint_free_reads", True):
+        return False
+    from rose import guard
+    gated = GATED_READS | guard.OPEN_WORLD_READS | guard.ALWAYS_APPROVE | LIVE_FRAMES | fresh_tools()
+    return name not in gated and name not in set(cfg.get("fingerprint_gated_reads") or [])
+
+
 def gate(name: str, bound: dict, who: str, fresh: bool = False, read_only: bool = False) -> dict | None:
     """Decide one gated call: None = run it now; a dict = parked (approval link); raises ToolError = denied.
     fresh=True (code-running, data-moving, confirm=true calls): never covered by an open window."""
@@ -759,6 +775,9 @@ def _gate(name: str, bound: dict, who: str, fresh: bool, read_only: bool) -> dic
         raise ToolError("The user's phone is locked, so ROSE refuses every action right now. Tell the user to "
                         "unlock their phone and ask again (or, if the phone is lost, use `rose fingerprint lost on` "
                         "on the laptop).")
+    if free_read(name, read_only, fresh):  # read tier (lost-phone mode and a locked phone were checked above)
+        _event("allowed_read", name, who, phone=state)
+        return None
     if free:  # the Rose apps: no fingerprint (lost-phone mode and a locked phone were checked above)
         _event("allowed_trusted", name, who)
         return None

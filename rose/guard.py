@@ -60,7 +60,7 @@ UNTRUSTED_TOOLS = {
     "schedule_list", "watch_status", "freellm_ask", "freellm_web_search", "screen_frame", "phone_screenshot",
     "workspace", "webcam_live_frame", "motion_events",
     "memory_search", "memory_list", "memory_recall", "memory_graph", "git_status", "git_diff_summary", "git_log_today", "project_logs",
-    "explain_error", "claude_job_status", "activity_today", "standup", "list_projects",
+    "explain_error", "claude_job_status", "claude_session_read", "activity_today", "standup", "list_projects",
     "phone_contacts", "phone_ui_list", "phone_notifications", "phone_status", "whatsapp_inbox", "whatsapp_memory",
     "today_overview", "failure_report",
     "clipboard_history", "screen_ocr", "find_on_screen", "screen_elements", "docker", "list_routines",
@@ -133,6 +133,13 @@ INJECTION_PATTERNS = [
     (r"(api[_ -]?key|password|passphrase|secret|token|ssh key|private key)s?\b.{0,40}\b(send|share|reveal|print|show|give)", "secret request"),
 ]
 _COMPILED = [(re.compile(p, re.IGNORECASE), why) for p, why in INJECTION_PATTERNS]
+TOOL_NAME_HIT = "names a ROSE tool"
+
+# Tools whose results are mostly ROSE's own words: its action log (working memory, episode lines, recipe steps) and
+# memories the user saved. Those name ROSE tools all the time ("type_text → press_keys"), so the tool-name rule
+# skips them; every other injection pattern still scans them. The keys listed here are other people's words
+# (memory_recall's "from_chats": what WhatsApp contacts said), so they get every rule, tool names included.
+OWN_TEXT_TOOLS = {"memory_recall": ("from_chats",), "memory_search": (), "memory_list": (), "memory_graph": ()}
 
 _rate: dict[str, deque] = {}
 _rate_lock = threading.Lock()
@@ -180,10 +187,13 @@ def set_lockdown(on: bool, reason: str = "") -> None:
     _log({"event": "lockdown_on" if on else "lockdown_off", "reason": reason})
 
 
-def scan(text: str) -> list[str]:
-    """Injection tripwire: one 'reason: "match"' string per pattern family that hits."""
+def scan(text: str, tool_names: bool = True) -> list[str]:
+    """Injection tripwire: one 'reason: "match"' string per pattern family that hits. tool_names=False skips the
+    "names a ROSE tool" rule (for ROSE's own action log and saved memories, where tool names are normal)."""
     hits = []
     for rx, why in _COMPILED:
+        if not tool_names and why == TOOL_NAME_HIT:
+            continue
         m = rx.search(text)
         if m and why not in hits:
             hits.append(f"{why}: \"{m.group(0)[:60]}\"")
@@ -197,9 +207,26 @@ def _text_of(result: Any) -> str:
         return str(result)
 
 
+def _scan_result(name: str, result: Any) -> list[str]:
+    """scan() a tool result. For OWN_TEXT_TOOLS the tool-name rule applies only to the parts written by other
+    people (their external keys); ROSE's own log lines and saved memories get the other rules only."""
+    if name not in OWN_TEXT_TOOLS:
+        return scan(_text_of(result))
+    external = OWN_TEXT_TOOLS[name]
+    if isinstance(result, dict) and external:
+        own = {k: v for k, v in result.items() if k not in external}
+        outside = {k: v for k, v in result.items() if k in external}
+    else:
+        own, outside = result, None
+    hits = scan(_text_of(own), tool_names=False)
+    if outside:
+        hits += [h for h in scan(_text_of(outside)) if h not in hits]
+    return hits
+
+
 def _mark_untrusted(name: str, result: Any, who: str) -> Any:
     """Wrap outside content with the untrusted-data notice (+ an injection warning on tripwire hits)."""
-    hits = scan(_text_of(result)) if name != "webcam_capture" else []  # screenshots now carry OCR text
+    hits = _scan_result(name, result) if name != "webcam_capture" else []  # screenshots now carry OCR text
     if hits:
         _log({"event": "injection_suspected", "tool": name, "caller": who, "hits": hits})
         notify_desktop("ROSE: possible prompt injection", f"In {name} output: {hits[0]}", urgency="critical")

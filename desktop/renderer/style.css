@@ -274,6 +274,9 @@ input.hue.auto { opacity: .35; }
 /* Rose's mind (Activity page) */
 .mind-card { margin-bottom: var(--gap); }
 .neuron-card { margin-bottom: var(--gap); }
+.brain-card { margin-bottom: var(--gap); }
+.brain-stage { position: relative; height: 560px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
+.brain-hint { margin: 6px 0 0; }
 .neuron-stage { position: relative; height: 380px; border-radius: 10px; overflow: hidden; }
 .mind-live { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
 .mind-live i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); animation: mindpulse 1.6s ease-in-out infinite; }

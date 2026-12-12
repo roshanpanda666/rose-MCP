@@ -483,6 +483,25 @@
         </div>
       </section>
 
+      <!-- BRAIN -->
+      <section data-section="brain" hidden>
+        <div class="card brain-card">
+          <div class="card-h"><h2>Rose's brain</h2>
+            <span class="muted small">Her memories mapped onto a brain: working (frontal), episodes (temporal), knowledge (parietal), recipes (cerebellum)</span>
+            <span class="mind-live" title="Memories flare and send sparks down their links as Rose recalls them before a reply, or touches them while acting"><i></i>live</span>
+            <div class="grow"></div>
+            <button id="brainSpin" class="small-btn" aria-pressed="true" title="Turn slowly when left alone">Spin</button>
+            <button id="brainReset" class="small-btn" title="Back to the starting view (or double-click the brain)">Reset view</button></div>
+          <div id="brainStage" class="brain-stage"></div>
+          <p class="muted small brain-hint">Drag to turn · scroll to zoom · hover a memory for its name · click it for its note</p>
+        </div>
+        <div class="card neuron-card">
+          <div class="card-h"><h2>Rose firing</h2>
+            <span class="muted small">Every tool call, live: spikes run in as a call starts, pulses run out as it ends (teal ok, red failed)</span></div>
+          <div id="brainNeuron" class="neuron-stage"></div>
+        </div>
+      </section>
+
       <!-- BRIDGE -->
       <section data-section="bridge" hidden>
         <div class="card bridge-card">
@@ -677,5 +696,6 @@
 <script src="../../rose/assets/neuron-view.js"></script>
 <script src="mind.js"></script>
 <script src="app.js"></script>
+<script type="module" src="brain.js"></script>
 </body>
 </html>

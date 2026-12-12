@@ -151,3 +151,31 @@ def test_prune_old_logs(act, monkeypatch):
     _write(tmp, f"{date.today():%Y-%m-%d}", [])
     activity.tick({})
     assert [p.stem for p in (tmp / "activity").iterdir()] == [f"{date.today():%Y-%m-%d}"]
+
+
+def test_auto_standup_due_once_a_day(monkeypatch):
+    monkeypatch.setattr(activity, "load_config", lambda: {"standup_push_time": "19:45"})
+    st = {}
+    assert not activity.standup_due(st, datetime(2026, 12, 12, 19, 40))
+    assert activity.standup_due(st, datetime(2026, 12, 12, 19, 46))
+    assert not activity.standup_due(st, datetime(2026, 12, 12, 20, 30))
+    assert not activity.standup_due({}, datetime(2026, 12, 12, 22, 0))  # more than 2 h late: skipped
+    monkeypatch.setattr(activity, "load_config", lambda: {"standup_push_time": ""})
+    assert not activity.standup_due({}, datetime(2026, 12, 13, 19, 50))
+
+
+def test_auto_standup_pushes_and_keeps_text(act, monkeypatch, tmp_path):
+    pushes = []
+    import rose.push
+    monkeypatch.setattr(rose.push, "push", lambda t, m="", **k: pushes.append((t, m)) or True)
+    monkeypatch.setattr(activity, "STANDUP_LATEST", tmp_path / "standup_latest.json")
+    monkeypatch.setattr(activity, "commits", lambda d, e: {})
+    monkeypatch.setattr(activity, "standup", lambda d: "Standup\n" + "x" * 5000)
+    now = datetime(2026, 12, 12, 19, 46)
+    monkeypatch.setattr(activity, "summarize", lambda d: {"active_minutes": 0})
+    assert activity.send_standup(now)["sent"] is False and pushes == []  # nothing happened today
+    monkeypatch.setattr(activity, "summarize", lambda d: {"active_minutes": 90})
+    assert activity.send_standup(now)["sent"] is True
+    assert pushes[0][0].startswith("🗒️ Standup") and len(pushes[0][1]) <= activity.PUSH_LIMIT
+    latest = activity.standup_latest()
+    assert latest["day"] == "2026-12-12" and latest["text"].startswith("Standup")

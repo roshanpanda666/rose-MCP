@@ -393,6 +393,8 @@ def cmd_mind(args) -> int:
     from rose import mind
     if args.action == "rebuild":
         print(_json.dumps(mind.rebuild(days=args.days), indent=2))
+    elif args.action == "consolidate":
+        print(_json.dumps(mind.consolidate(), indent=2))
     else:
         g = mind.graph(limit=10)
         print(_json.dumps({"vault": g["vault"], "layers": g["layers"]}, indent=2))
@@ -576,8 +578,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("cleanup", help="delete old screenshots/logs now (see retention in config)")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=cmd_cleanup)
-    p = sub.add_parser("mind", help="Rose's linked memory vault (Obsidian): stats | rebuild (seed from the call log)")
-    p.add_argument("action", nargs="?", choices=["stats", "rebuild"], default="stats")
+    p = sub.add_parser("mind", help="Rose's linked memory vault (Obsidian): stats | rebuild (seed from the call log) | consolidate (merge duplicate recipes, fade unrecalled knowledge)")
+    p.add_argument("action", nargs="?", choices=["stats", "rebuild", "consolidate"], default="stats")
     p.add_argument("--days", type=int, default=14)
     p.set_defaults(fn=cmd_mind)
     p = sub.add_parser("selftest", help="test every tool through the running server")

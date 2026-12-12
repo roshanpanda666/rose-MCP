@@ -404,6 +404,12 @@ def standup(date: str = "") -> str:
     return a.standup(date)
 
 
+def standup_latest() -> dict:
+    """The standup ROSE generated and pushed by itself at standup_push_time ({day, ts, text}, or {})."""
+    from rose import activity as a
+    return a.standup_latest()
+
+
 def undo_history(limit: int = 15) -> list:
     from rose.tools import undo
     return undo.undo_history(limit)

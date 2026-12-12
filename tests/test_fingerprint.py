@@ -121,7 +121,8 @@ def _register(passphrase, authn=None, **create_kw):
 def fpmode(base, settings, monkeypatch):
     """Fingerprint mode on, one registered passkey, remote caller 'Claude (test)'."""
     authn, _ = _register(base)
-    settings(approval_mode="fingerprint", fingerprint_window_minutes=5)
+    # read tier off: these tests drive the window mechanics with read tools (the read tier has its own tests)
+    settings(approval_mode="fingerprint", fingerprint_window_minutes=5, fingerprint_free_reads=False)
     who = {"c": "Claude (test)"}
     monkeypatch.setattr(guard, "caller", lambda: who["c"])
     return {"authn": authn, "passphrase": base, "who": who}
@@ -887,3 +888,36 @@ def test_claude_gets_laptop_link_apps_get_public(fpmode):
         "approval_url": pub, "laptop_url": f"http://127.0.0.1:{fp.load_config()['http_port']}/rose/approve?id=a"}
     local = "http://127.0.0.1:8765/rose/approve?id=a"  # no tunnel: one link, no duplicate
     assert fp.links_for("Claude (b1)", local) == {"approval_url": local}
+
+
+# ---------------- read tier ----------------
+
+def test_read_tier_runs_reads_without_fingerprint(fpmode, settings, monkeypatch):
+    settings(approval_mode="fingerprint", fingerprint_free_reads=True)
+    monkeypatch.setattr(fp, "lock_state", lambda: "unlocked")
+    calls, fn = _counter()
+    assert guard.guarded("read_file", fn, read_only=True)("a.txt") is not None and calls == ["a.txt"]
+    calls2, fn2 = _counter()
+    res = guard.guarded("write_file", fn2, read_only=False)("b.txt")
+    assert res["status"] == "approval_required" and calls2 == []
+
+
+def test_read_tier_keeps_captures_outside_services_and_locked_phone_gated(fpmode, settings, monkeypatch):
+    settings(approval_mode="fingerprint", fingerprint_free_reads=True)
+    monkeypatch.setattr(fp, "lock_state", lambda: "unlocked")
+    for name in ("clipboard_read", "screen_frame", "freellm_ask", "phone_location", "phone_photo"):
+        calls, fn = _counter()
+        res = guard.guarded(name, fn, read_only=True)("x")
+        assert isinstance(res, dict) and res.get("status") == "approval_required" and calls == [], name
+    monkeypatch.setattr(fp, "lock_state", lambda: "locked")
+    calls, fn = _counter()
+    with pytest.raises(ToolError):
+        guard.guarded("list_dir", fn, read_only=True)("x")
+    assert calls == []
+
+
+def test_read_tier_config_can_gate_a_read(fpmode, settings, monkeypatch):
+    settings(approval_mode="fingerprint", fingerprint_free_reads=True, fingerprint_gated_reads=["read_file"])
+    monkeypatch.setattr(fp, "lock_state", lambda: "unlocked")
+    calls, fn = _counter()
+    assert guard.guarded("read_file", fn, read_only=True)("a.txt")["status"] == "approval_required" and calls == []

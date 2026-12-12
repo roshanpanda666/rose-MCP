@@ -165,3 +165,45 @@ def test_run_job_failure(tmp_path, monkeypatch):
     ce.run_job(str(d))
     m = json.loads((d / "meta.json").read_text())
     assert m["status"] == "failed" and m["exit_code"] == 3
+
+
+def test_prompt_and_reply_become_an_exchange(home, tmp_path):
+    ce.handle("UserPromptSubmit", {"session_id": "s", "cwd": "/p/rose-MCP", "prompt": "how do I restart rose?"}, ENV, now=1.0)
+    push, ex = ce.handle_full("Stop", {"session_id": "s", "cwd": "/p/rose-MCP",
+                                       "last_assistant_message": "Run systemctl --user restart rose."}, ENV, now=5.0)
+    assert ex == {"client": "Claude Code", "project": "rose-MCP", "prompt": "how do I restart rose?",
+                  "reply": "Run systemctl --user restart rose.", "ts": 5.0}
+    assert ce.handle_full("Stop", {"session_id": "s", "cwd": "/p/rose-MCP"}, ENV, now=9.0)[1] is None  # once
+
+
+def test_capture_off_and_headless_keep_nothing(home, monkeypatch):
+    monkeypatch.setattr(ce, "_cfg", lambda: {"push": True, "min_task": 20, "gap": 60, "capture": False, "context": True})
+    ce.handle("UserPromptSubmit", {"session_id": "s", "cwd": "/p", "prompt": "secret plan"}, ENV, now=1.0)
+    assert ce.handle_full("Stop", {"session_id": "s", "cwd": "/p", "last_assistant_message": "ok"}, ENV, now=60.0)[1] is None
+    assert "secret plan" not in (home / "claude_hook_state.json").read_text()
+    assert ce.handle_full("UserPromptSubmit", {"session_id": "t", "prompt": "x"}, {"CLAUDE_CODE_ENTRYPOINT": "sdk-py"}) == (None, None)
+
+
+def test_prompt_hook_hands_rose_memory_to_claude(home, capsys, monkeypatch):
+    from rose import mind
+    monkeypatch.setattr(ce, "headless", lambda env=None: False)
+    monkeypatch.setattr(mind, "context_for", lambda p: f"ROSE MEMORY for {p}")
+    ce.hook_main("", io.StringIO(json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s",
+                                             "cwd": "/p/x", "prompt": "deploy rose"})))
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                          "additionalContext": "ROSE MEMORY for deploy rose"}}
+
+
+def test_prompt_hook_never_waits_long_for_memory(home, capsys, monkeypatch):
+    import time as _t
+
+    from rose import mind
+    monkeypatch.setattr(ce, "headless", lambda env=None: False)
+    monkeypatch.setattr(mind, "context_for", lambda p: _t.sleep(3) or "late")
+    t0 = _t.time()
+    assert ce.memory_context("deploy rose now", wait=0.2) == ""
+    assert _t.time() - t0 < 1
+    monkeypatch.setattr(ce, "_cfg", lambda: {"push": True, "min_task": 20, "gap": 60, "capture": True, "context": False})
+    monkeypatch.setattr(mind, "context_for", lambda p: "x")
+    assert ce.memory_context("deploy rose now") == ""

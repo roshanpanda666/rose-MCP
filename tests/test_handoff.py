@@ -215,3 +215,48 @@ def test_click_lands_on_lowest_best_match(monkeypatch):
     monkeypatch.setattr(handoff.time, "sleep", lambda s: None)
     assert handoff._focus_claude_input("fix the bug please now") is True
     assert clicks == [["xdotool", "mousemove", "1500", "700", "click", "1"]]
+
+
+def _transcript(path, recs):
+    import json
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+
+
+def test_session_read_reply_pending_and_files(monkeypatch, tmp_path):
+    import json
+
+    from rose import claude_events
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    sid = "11111111-2222-3333-4444-555555555555"
+    monkeypatch.setattr(handoff, "_resolve_folder", lambda p: folder)
+    monkeypatch.setattr(handoff, "CLAUDE_PROJECTS", tmp_path / "cp")
+    monkeypatch.setattr(handoff, "run", lambda cmd, timeout=15: b" M a.py\n?? b.py\n")
+    _transcript(handoff.session_dir(folder) / f"{sid}.jsonl", [
+        {"type": "user", "message": {"content": "fix the bug"}},
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": str(folder / "a.py")}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Fixed it. Now running tests."},
+                                                      {"type": "tool_use", "id": "t2", "name": "Bash",
+                                                       "input": {"command": "pytest"}}]}},
+    ])
+    events = tmp_path / "ev.jsonl"
+    events.write_text(json.dumps({"ts": 1, "event": "Notification", "session_id": sid,
+                                  "message": "Claude needs your permission to use Bash"}) + "\n")
+    monkeypatch.setattr(claude_events, "EVENTS_PATH", events)
+    r = handoff.claude_session_read()
+    assert r["session_id"] == sid and r["state"] == "waiting"
+    assert r["last_reply"] == "Fixed it. Now running tests." and r["last_prompt"] == "fix the bug"
+    assert r["pending_approvals"] == [{"tool": "Bash", "input": '{"command": "pytest"}'}]
+    assert r["edited_files"] == ["a.py"] and r["git_changes"] == [" M a.py", "?? b.py"]
+
+
+def test_session_read_errors(monkeypatch, tmp_path):
+    monkeypatch.setattr(handoff, "_resolve_folder", lambda p: tmp_path)
+    monkeypatch.setattr(handoff, "CLAUDE_PROJECTS", tmp_path / "cp")
+    with pytest.raises(ToolError, match="No Claude Code session"):
+        handoff.claude_session_read()
+    with pytest.raises(ToolError, match="Invalid session id"):
+        handoff.claude_session_read(session_id="../../etc/passwd")

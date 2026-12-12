@@ -34,7 +34,7 @@ CORE = [
 
 DEV = [
     "write_file", "move_file", "create_folder", "copy_file", "trash_file", "edit_file", "zip_files", "unzip_file",
-    "list_projects", "open_project", "open_path", "new_project", "hand_to_claude", "claude_job_status",
+    "list_projects", "open_project", "open_path", "new_project", "hand_to_claude", "claude_job_status", "claude_session_read",
     "git_*", "project_*", "explain_error", "docker", "github_*", "list_commands", "run_command", "stop_process",
     "activity_today", "standup", "forge_*", "freellm_*", "package_updates", "screen_ocr", "take_screenshot",
     "list_windows", "focus_window", "open_url", "open_app", "list_apps", "list_triggers",
@@ -47,7 +47,7 @@ PHONE = [
     "screen_ocr", "click_on_screen", "find_on_screen", "screen_elements", "ui_list", "ui_read", "ui_click",
     "ui_fill", "press_keys", "type_text", "webcam_*", "list_cameras", "mic_*", "motion_*", "recording_*",
     "run_routine", "list_routines", "schedule_*", "open_project", "list_projects", "hand_to_claude",
-    "claude_job_status", "activity_today", "standup", "browser_bookmarks",
+    "claude_job_status", "claude_session_read", "activity_today", "standup", "browser_bookmarks",
 ]
 
 DESKTOP = [

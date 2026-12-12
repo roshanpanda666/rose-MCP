@@ -417,6 +417,48 @@ def summary_text(day: Date) -> str:
     return "\n".join(parts)
 
 
+STANDUP_LATEST = ROSE_HOME / "standup_latest.json"
+PUSH_LIMIT = 3500  # ntfy bodies stop at 4 KB
+
+
+def standup_due(state: dict, now: datetime | None = None) -> bool:
+    """True once a day at standup_push_time (within 2 h of it, so a laptop asleep at that time still sends it
+    when it wakes). Records the day in state."""
+    at = str(load_config().get("standup_push_time", "19:45") or "").strip()
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", at)
+    if not m:
+        return False
+    now = now or datetime.now()
+    due = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+    today = now.date().isoformat()
+    if not (due <= now < due + timedelta(hours=2)) or state.get("standup_push_day") == today:
+        return False
+    state["standup_push_day"] = today
+    return True
+
+
+def send_standup(now: datetime | None = None) -> dict:
+    """Generate today's standup, keep it for ROSE Desktop's Standup card and push it to the phone. A day with no
+    activity and no commits is skipped (nothing to report)."""
+    day = (now or datetime.now()).date()
+    if not summarize(day)["active_minutes"] and not sum(len(v) for v in commits(day, _git_email()).values()):
+        return {"sent": False, "reason": "no activity today"}
+    text = standup(day.isoformat())
+    STANDUP_LATEST.write_text(json.dumps({"day": day.isoformat(), "ts": time.time(), "text": text}))
+    from rose.push import push
+    body = text if len(text) <= PUSH_LIMIT else text[: PUSH_LIMIT - 1] + "…"
+    sent = push(f"🗒️ Standup {day:%a %d %b}", body, tags="memo")
+    return {"sent": sent, "chars": len(text)}
+
+
+def standup_latest() -> dict:
+    """The last auto-generated standup {day, ts, text}, or {}."""
+    try:
+        return json.loads(STANDUP_LATEST.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def tick(state: dict, now: datetime | None = None) -> None:
     """Watch-loop hook: sample, push the daily summary once at activity_summary_time, prune old logs daily."""
     cfg = load_config()
