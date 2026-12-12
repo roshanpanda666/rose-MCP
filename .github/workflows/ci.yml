@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
       - name: System tools some tests shell out to
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg qrencode
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg qrencode python3-tk
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
