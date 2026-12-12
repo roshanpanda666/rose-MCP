@@ -4,10 +4,13 @@
  *   const view = RoseNeuron.mount(container, { compact: true });
  *   view.push(event, replay)   // events from rose/pulse.py: {type: "fire"|"settle", id, tool, group, caller, ok, ms, t}
  *   view.status(text, live)    // connection line
+ *   view.grow(tally)           // lifetime tally {since, total, tools: {tool: {group, calls}}} (rose/pulse.growth)
  *
  * Each tool group is a dendrite; each tool that has been called grows a synapse on it. A call that starts sends a
  * spike into the soma; enough spikes close together fire an action potential. A call that ends sends a pulse down
- * the axon: teal when it worked, red when it failed. No innerHTML and no style attributes in markup (works under
+ * the axon: teal when it worked, red when it failed. The neuron grows with use: a group's lifetime calls lengthen
+ * its dendrite and sprout side branches, a tool's calls lengthen and thicken its synapse, and a tool used for the
+ * first time sprouts a new one. Growth eases in, so new length is seen growing. No innerHTML and no style attributes in markup (works under
  * strict style-src CSPs); drawing pauses while the container is hidden. */
 "use strict";
 
@@ -34,6 +37,11 @@ window.RoseNeuron = (() => {
     const f = (d - L[i - 1]) / ((L[i] - L[i - 1]) || 1);
     return [p[i - 1][0] + (p[i][0] - p[i - 1][0]) * f, p[i - 1][1] + (p[i][1] - p[i - 1][1]) * f];
   }
+  // Growth curves (log scale: the first calls show most, heavy use keeps growing slowly).
+  const DEND_FULL = 20000, TWIG_FULL = 2000, MAX_SUBS = 7;
+  const dendGrowth = (n) => .28 + .72 * Math.min(1, Math.log1p(n) / Math.log1p(DEND_FULL));
+  const subsFor = (n) => Math.min(MAX_SUBS, Math.floor(Math.log2(1 + n / 10)));
+  const twigGrowth = (n) => .3 + .7 * Math.min(1, Math.log1p(n) / Math.log1p(TWIG_FULL));
   function mk(tag, css, text) {
     const e = document.createElement(tag); Object.assign(e.style, css || {}); if (text != null) e.textContent = text; return e;
   }
@@ -53,8 +61,9 @@ window.RoseNeuron = (() => {
     const dot = mk("span", { display: "inline-block", width: "7px", height: "7px", borderRadius: "50%", background: "#555", marginRight: "6px" });
     const connTxt = mk("span", null, "connecting…");
     conn.append(dot, connTxt);
+    const ageEl = mk("div", { color: "#6f6b86", fontSize: "11px", marginTop: "2px" });
     if (!compact) top.append(mk("div", { fontSize: "15px", letterSpacing: ".18em", fontWeight: "600" }, "ROSE"));
-    top.append(conn);
+    top.append(conn, ageEl);
     const stats = hud({ top: pad, right: padX, display: "flex", gap: compact ? "16px" : "26px", textAlign: "right" });
     const stat = (label) => {
       const b = mk("b", { display: "block", fontSize: compact ? "16px" : "20px", fontWeight: "600" }, "0");
@@ -63,7 +72,7 @@ window.RoseNeuron = (() => {
     };
     const rateEl = stat("calls/min"), flightEl = stat("in flight"), apsEl = stat(compact ? "fired" : "action potentials");
     const logEl = hud({ bottom: pad, right: padX, width: compact ? "min(260px,55%)" : "320px", display: "flex", flexDirection: "column", gap: "2px" });
-    const legend = hud({ ...(compact ? { top: "30px" } : { bottom: pad }), left: padX, display: "flex", flexWrap: "wrap", gap: "2px 12px", maxWidth: compact ? "34%" : "46%", color: "#8a86a0", fontSize: compact ? "11px" : "12px" });
+    const legend = hud({ ...(compact ? { top: "44px" } : { bottom: pad }), left: padX, display: "flex", flexWrap: "wrap", gap: "2px 12px", maxWidth: compact ? "34%" : "46%", color: "#8a86a0", fontSize: compact ? "11px" : "12px" });
     for (const [g, c] of GROUPS) {
       const s = mk("span"); s.append(mk("i", { display: "inline-block", width: "7px", height: "7px", borderRadius: "50%", marginRight: "5px", background: c }), g);
       legend.append(s);
@@ -71,6 +80,9 @@ window.RoseNeuron = (() => {
     root.append(cv, top, stats, logEl, legend);
 
     let W = 0, H = 0, soma = { x: 0, y: 0, r: 30 }, axon = [], axonLen = [], axonTerms = [], dend = {}, syn = {};
+    // Lifetime growth per group (kept across re-layouts): total calls, eased current length, shown side branches.
+    const growth = Object.fromEntries(GROUPS.map(([g]) => [g, { total: 0, cur: dendGrowth(0), subs: 0 }]));
+    let grown = false, since = 0, lifetime = 0;
     let spikes = [], rings = [], motes = [], v = 0, flash = 0, errFlash = 0, apCount = 0, lastEvent = 0, raf = 0, idle = 0, prev = 0, dead = false;
     const inflight = new Map(), rows = new Map(), t0 = performance.now(), now = () => (performance.now() - t0) / 1000;
     let times = [];
@@ -91,26 +103,64 @@ window.RoseNeuron = (() => {
         const r = rng(hash(g)), a = Math.PI * .27 + i * (Math.PI * 1.46 / (GROUPS.length - 1));  // left side; the axon owns the right
         const len = Math.min(S * (.34 + r() * .07), W * .36);
         const p = walk(soma.x + Math.cos(a) * soma.r * .85, soma.y + Math.sin(a) * soma.r * .85, a, len, 24, .35, r);
-        const subs = [];
-        for (let k = 0; k < 3; k++) { const j = 8 + Math.floor(r() * 14); subs.push(walk(p[j][0], p[j][1], a + (r() - .5) * 1.6, S * (.05 + r() * .06), 6, .6, r)); }
-        const rev = p.slice().reverse();
-        dend[g] = { p: rev, L: lengths(rev), subs, a, color: COLOR[g] };
+        const subs = [];  // side branches, sprouted one by one as the group's calls add up (nearest the soma first)
+        for (let k = 0; k < MAX_SUBS; k++) {
+          const j = 4 + Math.floor(r() * 19);
+          subs.push({ j, p: walk(p[j][0], p[j][1], a + (r() - .5) * 1.6, S * (.04 + r() * .07), 10, .6, r), cur: 0 });
+        }
+        subs.sort((x, y) => x.j - y.j);
+        dend[g] = { full: p.slice().reverse(), subs, a, color: COLOR[g], k: -1, p: [], L: [0] };
+        extend(g);
       });
-      for (const k in syn) place(syn[k]);
       legend.style.display = compact && W < 600 ? "none" : "flex";  // narrow: the branch labels say it
       ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
       return true;
     }
 
+    function extend(g) {
+      // Show the part of the dendrite its growth has reached (from the soma out); re-seat its synapses on it.
+      const d = dend[g], n = d.full.length, k = Math.max(3, Math.round(growth[g].cur * (n - 1)));
+      if (k === d.k) return;
+      d.k = k; d.p = d.full.slice(n - 1 - k); d.L = lengths(d.p);
+      for (const t in syn) if (syn[t].group === g) place(syn[t]);
+    }
     function place(s) {
       const d = dend[s.group], r = rng(hash(s.tool)), n = d.p.length;
-      const j = Math.floor(n * .05 + r() * n * .55), base = d.p[j], side = r() < .5 ? -1 : 1;
-      const twig = walk(base[0], base[1], d.a + side * (.6 + r() * .7), Math.min(W, H) * (.035 + r() * .05), 6, .5, r);
-      s.twig = twig; s.path = twig.slice().reverse().concat(d.p.slice(j + 1)); s.L = lengths(s.path); s.tip = twig[twig.length - 1];
+      const j = Math.min(n - 2, Math.floor(n * .05 + r() * n * .55)), base = d.p[j], side = r() < .5 ? -1 : 1;
+      s.full = walk(base[0], base[1], d.a + side * (.6 + r() * .7), Math.min(W, H) * (.05 + r() * .06), 12, .5, r);
+      s.j = j; s.tk = -1; shape(s);
+    }
+    function shape(s) {
+      // The synapse's twig, as long as its calls have grown it (cur eases toward its target, from 0 for a new one).
+      const tk = Math.max(1, Math.round(s.cur * (s.full.length - 1)));
+      if (tk === s.tk || !s.full) return;
+      const d = dend[s.group]; s.tk = tk;
+      s.twig = s.full.slice(0, tk + 1); s.path = s.twig.slice().reverse().concat(d.p.slice(s.j + 1)); s.L = lengths(s.path);
+      s.tip = s.twig[s.twig.length - 1];
     }
     function synapse(tool, group) {
-      if (!syn[tool]) { syn[tool] = { tool, group: COLOR[group] ? group : "core", glow: 0, hits: 0, last: -99, err: 0 }; if (W) place(syn[tool]); }
+      if (!syn[tool]) {
+        syn[tool] = { tool, group: COLOR[group] ? group : "core", glow: 0, hits: 0, last: -99, err: 0, cur: 0 };
+        if (W) place(syn[tool]);
+      }
       return syn[tool];
+    }
+    function grow(tally) {
+      // Lifetime counts from ROSE: set every synapse's hits and every group's total; live calls add to them after.
+      if (!tally || typeof tally.tools !== "object") return;
+      for (const g in growth) growth[g].total = 0;
+      for (const [tool, x] of Object.entries(tally.tools)) {
+        const n = Math.max(0, Number(x && x.calls) || 0); if (!n) continue;
+        const s = synapse(tool, x.group); s.hits = Math.max(s.hits, n); growth[s.group].total += n;
+      }
+      lifetime = Math.max(lifetime, Number(tally.total) || 0);
+      if (tally.since) since = Number(tally.since) || 0;
+      grown = true; ageLine();
+    }
+    function ageLine() {
+      if (!lifetime) { ageEl.textContent = ""; return; }
+      const d = since ? new Date(since * 1e3) : null;
+      ageEl.textContent = `${lifetime.toLocaleString()} calls` + (d ? ` · growing since ${d.getDate()} ${d.toLocaleString("en", { month: "short" })}` : "");
     }
 
     function depolarize(dv, c) {
@@ -124,7 +174,8 @@ window.RoseNeuron = (() => {
     }
 
     function onFire(e, replay) {
-      const s = synapse(e.tool, e.group); s.hits++; s.glow = replay ? .5 : 1; if (!replay) s.last = now();
+      const s = synapse(e.tool, e.group); s.glow = replay ? .5 : 1; if (!replay) s.last = now();
+      if (!replay || !grown) { s.hits++; growth[s.group].total++; if (!replay) { lifetime++; ageLine(); } }
       if (!replay) { inflight.set(e.id, s); times.push(Date.now()); lastEvent = now(); log(e, null); }
       if (!s.path) return;
       spikes.push({ path: s.path, L: s.L, s: 0, speed: replay ? 1.2 : .55 + Math.random() * .2, color: COLOR[s.group], size: replay ? 2 : 3.2,
@@ -184,19 +235,28 @@ window.RoseNeuron = (() => {
       const groupGlow = {};
       for (const k in syn) { const s = syn[k]; groupGlow[s.group] = Math.max(groupGlow[s.group] || 0, s.glow); }
       for (const g in dend) {
-        const d = dend[g], act = groupGlow[g] || 0;
-        stroke(d.p, t, 1.4, (compact ? 1.8 : 2.2) + act * 1.5, d.color, .22 + act * .4);
-        for (const q of d.subs) stroke(q, t, 1.6, 1.1, d.color, .13 + act * .2);
+        const d = dend[g], act = groupGlow[g] || 0, G = growth[g];
+        G.cur += (dendGrowth(G.total) - G.cur) * Math.min(1, dt * .6); extend(g);  // eases toward its earned length
+        G.subs = subsFor(G.total);
+        const thick = Math.min(1.6, Math.log1p(G.total) / 6);
+        stroke(d.p, t, 1.4, (compact ? 1.4 : 1.8) + thick * .6 + act * 1.5, d.color, .22 + act * .4);
+        d.subs.forEach((q, i) => {
+          q.cur += (((i < G.subs && q.j <= d.k) ? 1 : 0) - q.cur) * Math.min(1, dt * .5);
+          const m = Math.round(q.cur * (q.p.length - 1)); if (m < 1) return;
+          const part = q.p.slice(0, m + 1); stroke(part, t, 1.6, 1.1, d.color, .13 + act * .2);
+          if (q.cur < .97) glow(part[m][0], part[m][1], 5, d.color, .5 * (1 - q.cur));  // growth cone while sprouting
+        });
         label(g, d.p[0][0], d.p[0][1] + 4, .4 + act * .5, d.color);
       }
       const pending = new Set(inflight.values());
       for (const k in syn) {
-        const s = syn[k], c = COLOR[s.group]; if (!s.tip) continue;
+        const s = syn[k], c = COLOR[s.group]; if (!s.full) continue;
+        s.cur += (twigGrowth(s.hits) - s.cur) * Math.min(1, dt * .8); shape(s);
         s.glow = Math.max(0, s.glow - dt * .5); s.err = Math.max(0, s.err - dt * .6);
         stroke(s.twig, t, 1.2, 1.2, c, .25 + s.glow * .6);
         const [x, y] = s.tip, busy = pending.has(s), br = busy ? .6 + .4 * Math.sin(t * 6) : 0;
         glow(x, y, 8 + s.glow * 14 + br * 6, s.err > .05 ? ERR : c, .35 + s.glow * .6 + br * .3);
-        ctx.fillStyle = c; ctx.globalAlpha = .9; ctx.beginPath(); ctx.arc(x, y, 2.2 + Math.min(3, Math.log2(1 + s.hits) * .6), 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+        ctx.fillStyle = c; ctx.globalAlpha = .9; ctx.beginPath(); ctx.arc(x, y, 1.6 + Math.min(4, Math.log2(1 + s.hits) * .42), 0, 7); ctx.fill(); ctx.globalAlpha = 1;
         const age = t - s.last; if (age < 12 || busy) label(s.tool, x, y - 6, Math.max(.15, 1 - age / 12), c);
       }
       stroke(axon, t, .8, compact ? 2.4 : 3, "#d8cfff", .28);
@@ -255,6 +315,7 @@ window.RoseNeuron = (() => {
     let backlog = [];
     function push(e, replay) {
       if (!e || !e.type) return;
+      if (e.type === "growth") { grow(e); return; }
       if (replay) {  // stagger history so it plays as a short burst, not one frame
         backlog.push(e);
         if (backlog.length === 1) setTimeout(function drain() {
@@ -269,7 +330,7 @@ window.RoseNeuron = (() => {
 
     prev = now(); frame();
     const shown = () => !dead && !document.hidden && root.offsetParent !== null;
-    return { push, status, shown, destroy() { dead = true; clearInterval(tick); cancelAnimationFrame(raf); clearTimeout(idle); root.replaceChildren(); } };
+    return { push, status, shown, grow, destroy() { dead = true; clearInterval(tick); cancelAnimationFrame(raf); clearTimeout(idle); root.replaceChildren(); } };
   }
 
   /* Poll an endpoint that answers {seq, events} (rose/pulse.poll) and feed a view. fetchJson(since) -> Promise. */
@@ -284,6 +345,7 @@ window.RoseNeuron = (() => {
           const d = await fetchJson(since);
           if (d && typeof d.seq === "number") {
             if (d.seq < since) since = 0;  // ROSE restarted: its counter began again
+            if (d.growth && view.grow) view.grow(d.growth);  // lifetime tally: comes with every fresh start
             for (const e of d.events || []) view.push(e, first);
             since = d.seq; first = false; fails = 0;
             view.status("live", true);

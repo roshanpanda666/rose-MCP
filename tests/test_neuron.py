@@ -124,3 +124,73 @@ def test_phone_copy_in_step():
         return
     body = copy.read_text().split("\n", 1)[1]
     assert body == neuron.SCRIPT_FILE.read_text(), "copy rose/assets/neuron-view.js to the phone app"
+
+
+# ---------------- growth: lifetime tally per tool ----------------
+
+def _growth_home(monkeypatch, tmp_path, logs: dict | None = None):
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    for name, lines in (logs or {}).items():
+        (logdir / name).write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+    monkeypatch.setattr(pulse, "LOG_DIR", logdir)
+    monkeypatch.setattr(pulse, "GROWTH_FILE", tmp_path / "neuron_growth.json")
+    monkeypatch.setattr(pulse, "_pending", {})
+    monkeypatch.setattr(pulse, "_saved_at", __import__("time").time())  # no background save mid-test
+
+
+def test_growth_seeds_from_logs_once(monkeypatch, tmp_path):
+    _growth_home(monkeypatch, tmp_path, {
+        "2026-11-19.jsonl": [{"ts": "2026-11-19T19:32:29", "tool": "take_screenshot", "args": {"p": "secret"},
+                              "ok": True, "result": "x", "ms": 5},
+                             {"ts": "2026-11-19T19:33:00", "tool": "read_file", "ok": False, "ms": 1},
+                             {"event": "fingerprint", "decision": "x", "tool": "read_file", "ms": 3}],
+        "2026-11-20.jsonl": [{"ts": "2026-11-20T08:00:00", "tool": "take_screenshot", "ok": True, "ms": 9}],
+        "output-2026-11-20.jsonl": [{"ts": "2026-11-20T08:00:00", "tool": "speak", "ok": True, "ms": 9}],
+    })
+    g = pulse.growth()
+    assert g["total"] == 3 and set(g["tools"]) == {"take_screenshot", "read_file"}
+    assert g["tools"]["take_screenshot"]["calls"] == 2 and g["tools"]["take_screenshot"]["group"] == "screen"
+    assert g["tools"]["read_file"]["failed"] == 1
+    assert "secret" not in pulse.GROWTH_FILE.read_text()
+    (tmp_path / "logs" / "2026-11-21.jsonl").write_text(json.dumps({"ts": "2026-11-21T08:00:00", "tool": "speak",
+                                                                     "ok": True, "ms": 1}) + "\n")
+    assert pulse.growth()["total"] == 3  # seeded once; later calls are counted live, not re-read
+
+
+def test_growth_counts_live_calls_and_merges_processes(monkeypatch, tmp_path):
+    _growth_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(pulse, "SAVE_EVERY", 3600)
+    pulse.settle(pulse.fire("memory_save", "Forge"), "memory_save", True, 4)
+    pulse.settle(pulse.fire("memory_save", "Forge"), "memory_save", False, 4)
+    g = pulse.growth()  # unsaved counts included
+    assert g["tools"]["memory_save"]["calls"] == 2 and g["tools"]["memory_save"]["failed"] == 1
+    pulse._save()
+    assert json.loads(pulse.GROWTH_FILE.read_text())["tools"]["memory_save"]["calls"] == 2
+    data = json.loads(pulse.GROWTH_FILE.read_text())  # another ROSE process saved in between
+    data["tools"]["git_status"] = {"group": "dev", "calls": 5, "failed": 0, "first": 1.0, "last": 2.0}
+    pulse.GROWTH_FILE.write_text(json.dumps(data))
+    pulse.settle(pulse.fire("memory_save", "Forge"), "memory_save", True, 4)
+    pulse._save()
+    tools = json.loads(pulse.GROWTH_FILE.read_text())["tools"]
+    assert tools["memory_save"]["calls"] == 3 and tools["git_status"]["calls"] == 5
+    assert pulse.growth()["total"] == 8
+
+
+def test_poll_and_stream_carry_growth(monkeypatch, tmp_path):
+    _growth_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(pulse, "SAVE_EVERY", 3600)
+    pulse.settle(pulse.fire("speak", "Forge"), "speak", True, 1)
+    fresh = pulse.poll(0)
+    assert fresh["growth"]["tools"]["speak"]["calls"] >= 1
+    assert "growth" not in pulse.poll(fresh["seq"])  # only fresh starts carry it; live events add to it
+
+    async def run():
+        gen = pulse.stream(heartbeat=0.05)
+        assert (await gen.__anext__()).startswith("retry:")
+        first = json.loads((await gen.__anext__())[6:])
+        await gen.aclose()
+        return first
+
+    first = asyncio.run(run())
+    assert first["type"] == "growth" and first["tools"]["speak"]["calls"] >= 1
