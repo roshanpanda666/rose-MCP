@@ -278,7 +278,32 @@ def test_unknown_state_never_uses_window(fpmode):
     _approve(fpmode["authn"], read()["approval_id"])
     fp._write(fp.LOCK_STATE, {"state": "unknown", "ts": __import__("time").time()})
     assert fp.window_active("Claude (test)")
-    assert read()["status"] == "approval_required"
+    parked = read()
+    assert parked["status"] == "approval_required"
+    assert parked["phone_lock_state"] == "unknown" and "adb devices" in parked["note"]
+
+
+def test_app_session_works_while_lock_state_unknown(fpmode, settings, phone):
+    """2026-12-12: ADB went 'unauthorized', the lock state stuck at unknown, and every Phone app step asked
+    for a new fingerprint although the session from the last one was open."""
+    fpmode["who"]["c"] = "Phone app"
+    read = guard.guarded("memory_recall", lambda query="x": "facts", read_only=True)
+    change = guard.guarded("open_app", lambda app="x": "opened", read_only=False)
+    call = guard.guarded("phone_call", lambda: "called", read_only=False)
+    _approve(fpmode["authn"], read()["approval_id"])
+    phone("unknown")
+    assert read(query="open it")["content"] == "facts" and change(app="ROSE") == "opened" and call() == "called"
+    _age_window("Phone app", last_used=11 * 60)  # the idle timeout still ends it
+    parked = read(query="again")
+    assert parked["status"] == "approval_required" and parked["phone_lock_state"] == "unknown"
+    phone("locked")
+    with pytest.raises(ToolError, match="locked"):
+        read(query="locked")
+
+
+def test_unlocked_approvals_carry_no_lock_note(fpmode):
+    parked = guard.guarded("read_file", lambda path="x": "text", read_only=True)()
+    assert parked["status"] == "approval_required" and "phone_lock_state" not in parked
 
 
 def test_lock_transition_ends_window(fpmode, phone):

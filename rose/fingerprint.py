@@ -500,13 +500,15 @@ def window_active(who: str, read_only: bool = True) -> bool:
     return bool(w) and _live(w, time.time(), read_only)
 
 
-def use_window(who: str, read_only: bool, fresh: bool = False) -> bool:
-    """Check the window and, when it covers the call, reset its idle timer. Only an app session covers fresh calls."""
+def use_window(who: str, read_only: bool, fresh: bool = False, session_only: bool = False) -> bool:
+    """Check the window and, when it covers the call, reset its idle timer. Only an app session covers fresh calls;
+    session_only=True (phone lock state unknown) accepts nothing but an app session."""
     with _file_lock:
         now = time.time()
         w = _read(WINDOWS, {})
         v = w.get(who)
-        if not v or not _live(v, now, read_only) or (fresh and not (v.get("session") and trusted(who))):
+        app_session = bool(v) and bool(v.get("session")) and trusted(who)
+        if not v or not _live(v, now, read_only) or ((fresh or session_only) and not app_session):
             return False
         v["last_used"] = now
         _write(WINDOWS, w)
@@ -699,9 +701,33 @@ def _pending_for(who: str, name: str, args: dict | None = None) -> dict | None:
     return None
 
 
+UNKNOWN_STATE_NOTE = ("ROSE can't read the phone's lock state right now (ADB isn't connected or isn't authorized: "
+                      "check `adb devices` and accept the debugging prompt on the phone). Until it can, open "
+                      "windows don't apply, so each action asks for the fingerprint again.")
+
+
+def _usable(state: str, who: str, read_only: bool, fresh: bool = False) -> bool:
+    """An open window covers this call. Unlocked: any live window. Unknown (ADB can't see the phone): only a
+    Rose app session, which a fingerprint opened and the idle timeout still ends. Locked: never."""
+    if state == "unlocked":
+        return use_window(who, read_only, fresh=fresh)
+    if state == "unknown":
+        return use_window(who, read_only, fresh=fresh, session_only=True)
+    return False
+
+
 def gate(name: str, bound: dict, who: str, fresh: bool = False, read_only: bool = False) -> dict | None:
     """Decide one gated call: None = run it now; a dict = parked (approval link); raises ToolError = denied.
     fresh=True (code-running, data-moving, confirm=true calls): never covered by an open window."""
+    parked = _gate(name, bound, who, fresh, read_only)
+    if parked is not None and parked.get("status") == "approval_required" and not lost_armed() \
+            and lock_state() == "unknown":
+        parked["phone_lock_state"] = "unknown"
+        parked["note"] = UNKNOWN_STATE_NOTE
+    return parked
+
+
+def _gate(name: str, bound: dict, who: str, fresh: bool, read_only: bool) -> dict | None:
     if name in ALWAYS_ALLOWED:
         _event("allowed_always", name, who)
         return None
@@ -713,8 +739,8 @@ def gate(name: str, bound: dict, who: str, fresh: bool = False, read_only: bool 
     if trusted(who) and fresh:
         # The Rose apps: an open app session (one fingerprint, up to an hour, idle timeout) covers fresh calls too.
         # Without one, calls, messages, camera, mic, code-running and confirm=true actions need the fingerprint.
-        if state == "unlocked" and use_window(who, read_only, fresh=True):
-            _event("allowed_session", name, who)
+        if _usable(state, who, read_only, fresh=True):
+            _event("allowed_session", name, who, phone=state)
             return None
         _event("trusted_needs_fresh", name, who)
         return _new_approval(name, bound, who, fresh=True)
@@ -743,8 +769,8 @@ def gate(name: str, bound: dict, who: str, fresh: bool = False, read_only: bool 
         if name == "webcam_live_frame":
             raise ToolError("No approved webcam live view: call webcam_live_stream first (it needs the user's "
                             "fingerprint), then poll webcam_live_frame.")
-    if not fresh and state == "unlocked" and use_window(who, read_only):
-        _event("allowed_window", name, who)
+    if not fresh and _usable(state, who, read_only):
+        _event("allowed_window", name, who, phone=state)
         return None
     if name in LIVE_FRAMES or not fresh:  # polled / retried calls: one pending approval at a time, one push
         existing = _pending_for(who, name, None if name in LIVE_FRAMES else bound)
