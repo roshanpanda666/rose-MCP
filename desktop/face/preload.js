@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld("rose", {
   newChat: () => ipcRenderer.invoke("chat:new"),
   hide: () => ipcRenderer.invoke("chat:hide"),
   ptt: () => ipcRenderer.invoke("chat:ptt"),
+  live: (on) => ipcRenderer.invoke("chat:live", on),   // live voice: back-and-forth talk (toggle when on is left out)
   speak: (text) => ipcRenderer.invoke("chat:speak", text),
   hush: () => ipcRenderer.invoke("chat:hush"),
   open: (url, opts) => ipcRenderer.invoke("chat:open", url, opts),
@@ -39,5 +40,5 @@ contextBridge.exposeInMainWorld("rose", {
   onSettings: on("settings"), onHost: on("host"), onChatEv: on("chat-ev"), onTurn: on("turn"),
   onUserMsg: on("user-msg"), onAuto: on("auto"), onNewChat: on("new-chat"), onChatVisible: on("chat-visible"),
   onCursor: on("cursor"), onLook: on("look"), onJump: on("jump"), onSpeak: on("speak"), onHush: on("hush"), onTyping: on("typing"),
-  onFocusInput: on("focus-input"), onBlur: on("blur"),
+  onFocusInput: on("focus-input"), onBlur: on("blur"), onLive: on("live"),
 });

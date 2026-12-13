@@ -432,6 +432,17 @@ $("speakBtn").addEventListener("click", () => {
 });
 $("caveBtn").addEventListener("click", () => window.rose.set("caveman", $("caveBtn").getAttribute("aria-pressed") !== "true"));
 micBtn.addEventListener("click", () => window.rose.ptt());
+// Live voice (main.js liveSet): she listens again after every answer until you end it.
+let liveOn = false;
+$("liveBtn").addEventListener("click", () => window.rose.live(!liveOn));
+window.rose.onLive(({ on, note }) => {
+  liveOn = !!on;
+  $("liveBtn").setAttribute("aria-pressed", String(liveOn));
+  $("liveBtn").classList.toggle("on", liveOn);
+  $("liveBtn").title = liveOn ? "Live voice on: tap to end" : "Live voice: talk back and forth (talk over her to interrupt)";
+  if (on) addNote("Live voice on: just talk. Talk over me to interrupt; say \"bye Rose\" or tap the waveform to end.");
+  else if (note) addNote(note);
+});
 $("pttCancel").addEventListener("click", () => window.rose.ptt());
 
 window.rose.onSettings((s) => {
@@ -458,7 +469,7 @@ window.rose.onHost((msg) => {
   switch (msg.ev) {
     case "ctx": ctxStatus = msg.status || ""; updateStatus(); break;
     case "ptt":
-      if (msg.state === "listening") ptt("listening", "Listening… " + (msg.hint ? `(${msg.hint})` : ""));
+      if (msg.state === "listening") ptt("listening", liveOn ? "Live · listening… (pause to send)" : "Listening… " + (msg.hint ? `(${msg.hint})` : ""));
       else if (msg.state === "transcribing") ptt("transcribing", "Got it, transcribing…");
       else if (msg.state === "cancelled") ptt(null);
       else if (msg.state === "text") {
@@ -479,8 +490,9 @@ window.rose.onHost((msg) => {
       ptt(null);
       if (msg.cancelled) break;
       if (msg.error) { if (msg.source !== "barge") addNote(msg.error); break; }
-      if (msg.stop) { addNote("Okay, I'll stop."); break; }
+      if (msg.stop) { if (!msg.live) addNote("Okay, I'll stop."); break; }
       if (!msg.text) {
+        if (msg.live) break;  // live voice just listens again
         if (msg.source === "ptt") addNote("I didn't catch anything. Try again?");
         else if (msg.source === "wake") addNote("Yes? I didn't catch that. Say \"Hey Rose\" again.");
         break;

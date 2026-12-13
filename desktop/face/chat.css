@@ -180,3 +180,6 @@ textarea::placeholder { color: var(--faint); }
 .pin-box { align-items: center; flex-wrap: wrap; }
 .pin-input { flex: 1; min-width: 120px; padding: 7px 10px; border-radius: 8px; border: 1px solid #8886; background: transparent; color: inherit; font: inherit; letter-spacing: 3px; }
 .t-approve-note { font-size: .82em; opacity: .75; align-self: center; }
+
+/* live voice button (main.js liveSet) */
+.live.on { color: var(--accent-ink); background: var(--accent); }

@@ -81,12 +81,16 @@ function fromHost(msg) {
     return;
   }
   if (["ctx", "sys", "hue"].includes(ev)) lastHost[ev] = msg;   // replayed to a page that loads later
+  if (ev === "ptt") {
+    if (msg.state === "listening") hostListening = true;
+    if (msg.state === "cancelled") { hostListening = false; if (live) liveSet(false, "Live voice ended."); }  // mic pressed again
+  }
   if (ev === "ptt" && msg.open) showChat(false);          // hotkey: open the chat; it shows "Listening…"
   if (ev === "ptt" && msg.state === "listening") jump();
   if (ev === "wake") showChat(false);
   if (ev === "voice_begin") { voiceBegin(msg.id, msg.source); return; }
   if (ev === "voice_pcm") { voiceChunk(msg.id, msg.pcm); return; }
-  if (ev === "voice_end") { voiceEnd(msg.id, !!msg.cancelled, msg.error || ""); return; }
+  if (ev === "voice_end") { hostListening = false; voiceEnd(msg.id, !!msg.cancelled, msg.error || ""); return; }
   broadcast("host", msg);
 }
 
@@ -394,8 +398,61 @@ async function voiceReply(v) {
 function heard(source, text, { error = "", stop = false, busy = false, cancelled = false } = {}) {
   if (source === "barge") broadcast("host", { ev: "barge", state: text && !error ? "stop" : "resume" });
   if (stop) face?.webContents.send("hush");
-  broadcast("host", { ev: "voice_heard", source, text, error, stop, busy, cancelled });
+  broadcast("host", { ev: "voice_heard", source, text, error, stop, busy, cancelled, live: !!live });
   toHost("voice_done", { source, heard: !!text });
+  liveHeard(text, { error, stop, cancelled });
+}
+
+// ---------------- live voice: back-and-forth talk, like a call ----------------
+// The chat's Live button (or the menu). Each turn is an ordinary voice turn (push-to-talk streamed to
+// /api/voice), and once Rose has answered and stopped talking she listens again by herself. Talking over her
+// uses the existing barge-in ("Stop talking when I talk"), switched on for the session; so is her voice (mute
+// off). Both go back to how they were afterwards. Ends on Live again, the mic button while she listens,
+// "bye Rose" / "that's all", or three turns in a row with nothing heard.
+let live = null;            // { empty, timer, restore: {mute, barge} }
+let hostListening = false;  // the host's push-to-talk is recording
+function liveSet(on, note) {
+  if (!!live === !!on) return;
+  if (on) {
+    live = { empty: 0, timer: 0, restore: { mute: settings.mute, barge: settings.barge } };
+    if (settings.mute) toggleMute();
+    if (!settings.barge) { settings.barge = true; toHost("barge", { on: true }); broadcast("settings", settings); }
+    broadcast("live", { on: true });
+    showChat(false);
+    liveNext(0);
+    return;
+  }
+  const l = live;
+  live = null;
+  clearTimeout(l.timer);
+  if (hostListening) toHost("ptt");   // stop the recording that was waiting for them
+  if (l.restore.mute && !settings.mute) toggleMute();
+  if (!l.restore.barge && settings.barge) { settings.barge = false; toHost("barge", { on: false }); broadcast("settings", settings); }
+  broadcast("live", { on: false, note: note || "" });
+}
+/** Listen again once she has finished: no turn, not talking, no recording, for 1 s in a row. */
+function liveNext(settle = 1000) {
+  if (!live) return;
+  clearTimeout(live.timer);
+  let idleSince = 0;
+  const check = () => {
+    if (!live) return;
+    const idle = !turn && !faceTalking && !voice && !hostListening;
+    const now = Date.now();
+    if (!idle) idleSince = 0;
+    else if (!idleSince) idleSince = now;
+    if (idle && now - idleSince >= settle) { toHost("ptt"); return; }
+    live.timer = setTimeout(check, 150);
+  };
+  check();
+}
+function liveHeard(text, { error, stop, cancelled }) {
+  if (!live || cancelled) return;
+  if (stop) { liveSet(false, "Live voice ended."); return; }
+  if (error || !text) {
+    if (++live.empty >= 3) { liveSet(false, error || "Live voice ended: I didn't hear anything."); return; }
+  } else live.empty = 0;
+  liveNext();
 }
 
 async function transcribe(wav) {
@@ -625,6 +682,7 @@ function popupMenu(win) {
   const menu = Menu.buildFromTemplate([
     { label: "Chat with Rose", click: () => showChat(true) },
     { label: "Talk to Rose" + (settings.hotkey ? `   (${settings.hotkey})` : ""), click: () => toHost("ptt") },
+    { label: "Live voice (talk back and forth)", type: "checkbox", checked: !!live, click: (i) => liveSet(i.checked) },
     { type: "separator" },
     { label: "Send clipboard file to phone", click: () => toHost("send_files", { source: "clipboard" }) },
     { label: "Send latest download to phone", click: () => toHost("send_files", { source: "download" }) },
@@ -759,6 +817,7 @@ ipcMain.handle("chat:theme", () => api("/api/rose/theme"));
 ipcMain.handle("chat:new", () => { newChat(); return true; });
 ipcMain.handle("chat:hide", () => { chat?.hide(); return true; });
 ipcMain.handle("chat:ptt", () => { toHost("ptt"); return true; });
+ipcMain.handle("chat:live", (_e, on) => { liveSet(on === undefined ? !live : !!on); return !!live; });
 ipcMain.handle("chat:speak", (_e, text) => { face?.webContents.send("speak", String(text || "")); return true; });
 ipcMain.handle("chat:hush", () => { face?.webContents.send("hush"); return true; });
 // {local: true}: a ROSE approval link, opened on ROSE's own laptop server instead of the public (ngrok) address.
