@@ -212,7 +212,7 @@ def run(full: bool = False, port: int | None = None, phone: bool = False) -> int
                            ("observation_stats", {}), ("browser_bookmarks", {}), ("workspace", {}),
                            ("recording_status", {}), ("recording_list", {}), ("mic_sources", {}),
                            ("list_projects", {"query": "rose"}), ("activity_today", {}), ("standup", {}),
-                           ("clipboard_history", {}), ("today_overview", {}), ("failure_report", {"days": 1}),
+                           ("clipboard_history", {}), ("today_overview", {}), ("failure_report", {"days": 1}), ("project_radar", {"check_ci": False}),
                            ("claude_job_status", {}), ("memory_list", {"limit": 3}),
                            ("sort_downloads", {"dry_run": True}), ("screen_frame", {"max_side": 320})]:
             await ok(tool, args)
@@ -455,7 +455,7 @@ lock_screen media_control audio_devices set_audio_device set_mic_muted bluetooth
 stop_process list_commands run_command bridge_read forge_send forge_jobs push_status watch_status schedule_list
 rose_maintenance ui_list browser_status undo_history undo_last list_routines list_triggers whatsapp_autoreply whatsapp_inbox whatsapp_memory observation_stats
 browser_bookmarks workspace recording_status recording_list mic_sources list_projects activity_today standup
-clipboard_history today_overview failure_report claude_job_status claude_session_read memory_list memory_save memory_search
+clipboard_history today_overview failure_report project_radar claude_job_status claude_session_read memory_list memory_save memory_search
 memory_forget memory_write memory_link memory_recall memory_graph
 sort_downloads screen_frame freellm_info docker package_updates phone_devices screen_ocr
 find_on_screen explain_error git_status git_diff_summary git_log_today project_tasks git_branch project_logs

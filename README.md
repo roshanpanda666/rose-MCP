@@ -389,6 +389,13 @@ deploy/        # systemd user units
   Rose's "I can't" replies (from the phone app's `logs/replies.jsonl`). rose-watch saves it to
   `~/rose/reports/` every `failure_report_day` at `failure_report_time` and pushes a summary;
   `rose failures [--days N]` and the `failure_report` tool any time.
+- **Weekly project radar** (`rose/radar.py`): checks every git repo under `radar_root` (default
+  `~/0x/projects`, one or two levels deep). It reports failing builds (the latest GitHub Actions run per
+  workflow and local branch through `gh`, plus the last `project_run` if it failed), uncommitted work with
+  its age, unpushed commits, stale branches (no commit for `radar_stale_days`, merged ones marked safe to
+  delete) and quiet repos. It is read-only and never runs a build itself. rose-watch saves the digest to
+  `~/rose/reports/radar-YYYY-MM-DD.md` every `radar_day` at `radar_time` and pushes a summary. Run it any
+  time with `rose radar [--stale-days N] [--no-ci] [--save]` or the `project_radar` tool.
 - **Selftest coverage**: `rose selftest --plan` shows how every tool is tested (default / --full / --phone /
   phone-check / manual with a reason). CI (`.github/workflows/ci.yml`) runs pytest on every push and fails if
   a tool is missing from the plan.

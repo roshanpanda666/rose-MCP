@@ -4,7 +4,7 @@ Every 30 s: due schedules (reminders, reports, scheduled Forge tasks), new secur
 sampler (rose.activity) and context triggers (rose.triggers). Every 5 min: disk, RAM, battery.
 Every 10 min: GitHub (CI failing / passing again on your PRs, new reviews and review comments on them,
 new review requests).
-Daily: cleanup of old screenshots/logs. Weekly: failure report (rose.failures). Proactive alerts (meetings,
+Daily: cleanup of old screenshots/logs. Weekly: failure report (rose.failures), project radar (rose.radar). Proactive alerts (meetings,
 failed CI runs, phone battery, breaks) come from rose.proactive. Alerts go to the phone (ntfy) and the desktop.
 """
 
@@ -415,6 +415,8 @@ def _watching() -> list[str]:
         out.append(f"nightly memory tidy-up ({cfg.get('mind_consolidate_time')})")
     if cfg.get("failure_report_day", "mon"):
         out.append(f"weekly failure report ({cfg.get('failure_report_day')} {cfg.get('failure_report_time')})")
+    if cfg.get("radar_day", "mon"):
+        out.append(f"weekly project radar ({cfg.get('radar_day')} {cfg.get('radar_time')})")
     try:
         from rose import triggers
         trig = triggers._triggers()
@@ -541,6 +543,9 @@ def run() -> int:
                 threading.Thread(target=_safe, args=("standup", activity.send_standup), daemon=True).start()
             if failures.weekly_due(state):
                 threading.Thread(target=_safe, args=("failure_report", failures.send_weekly), daemon=True).start()
+            from rose import radar
+            if radar.weekly_due(state):
+                threading.Thread(target=_safe, args=("project_radar", radar.send_weekly), daemon=True).start()
             if now - state.get("last_cleanup", 0) >= 86400:
                 state["last_cleanup"] = now
                 maintenance.cleanup()

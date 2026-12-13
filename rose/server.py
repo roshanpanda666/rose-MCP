@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
 from mcp.types import ToolAnnotations  # noqa: E402
 
-from rose import agenda, failures, guard, maintenance, metrics, output, profiles  # noqa: E402
+from rose import agenda, failures, guard, maintenance, metrics, output, profiles, radar  # noqa: E402
 from rose import push as pushmod  # noqa: E402
 from rose import activity, mind, talk, triggers, watch, whatsapp_autoreply  # noqa: E402
 from rose.common import logged  # noqa: E402
@@ -321,6 +321,7 @@ def _core_tools() -> list[tuple[Callable, ToolAnnotations]]:
         (agenda.today_overview, OPEN_READ),
         (failures.failure_report, READ_ONLY),
         (talk.whatsapp_memory, DESTRUCTIVE),
+        (radar.project_radar, OPEN_READ),
     ]
 
 

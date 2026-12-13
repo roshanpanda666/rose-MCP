@@ -17,6 +17,7 @@
     rose profiles             Tool profiles and how many tools each client sees
     rose agenda setup|status  Calendar (iCal URL) + email (IMAP) for the Today view and today_overview
     rose failures [--days N] [--save]  Failed tool calls and "I can't" replies (weekly via rose-watch)
+    rose radar [--stale-days N] [--no-ci] [--save]  Repo health digest for ~/0x/projects (weekly via rose-watch)
     rose phone-check [steps]  Live checklist on the real phone (call, message, lost mode, listen, talk, reboot)
     rose push setup|test      Phone notifications (ntfy)
     rose cleanup              Delete old screenshots/logs now
@@ -368,6 +369,15 @@ def cmd_failures(args) -> int:
     return 0
 
 
+def cmd_radar(args) -> int:
+    from rose import radar
+    r = radar.report(args.stale_days, False if args.no_ci else None, save=args.save)
+    print(r["markdown"])
+    if r.get("saved"):
+        print(f"Saved to {r['saved']}")
+    return 0
+
+
 def cmd_phone_check(args) -> int:
     from rose import phonecheck
     return phonecheck.cli(args.steps or None, args.include_poweroff, args.report)
@@ -598,6 +608,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=int, default=7)
     p.add_argument("--save", action="store_true", help="also save to ~/rose/reports/")
     p.set_defaults(fn=cmd_failures)
+    p = sub.add_parser("radar", help="repo health digest: failing builds, uncommitted work, unpushed commits, stale branches")
+    p.add_argument("--stale-days", type=int, default=None, help="branch age that counts as stale (default: radar_stale_days)")
+    p.add_argument("--no-ci", action="store_true", help="skip the GitHub Actions check")
+    p.add_argument("--save", action="store_true", help="also save to ~/rose/reports/")
+    p.set_defaults(fn=cmd_radar)
     p = sub.add_parser("phone-check", help="live checklist on the real phone (asks before anything noticeable)")
     p.add_argument("steps", nargs="*", help="only these steps (default: all but poweroff)")
     p.add_argument("--include-poweroff", action="store_true")
