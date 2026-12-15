@@ -385,7 +385,7 @@ body{{margin:0;min-height:100vh;display:grid;place-items:center;background:var(-
 main{{background:var(--card);border-radius:14px;padding:28px;max-width:380px;width:100%;box-shadow:0 2px 16px #0002}}
 h1{{font-size:1.25rem;margin:0 0 4px}} p{{color:var(--muted);margin:0 0 16px;font-size:.92rem}}
 b{{color:var(--fg)}} input{{width:100%;box-sizing:border-box;padding:10px 12px;font:inherit;border-radius:8px;border:1px solid #8885;background:transparent;color:inherit}}
-.row{{display:flex;gap:8px;margin-top:14px}} button{{flex:1;padding:10px;font:inherit;border-radius:8px;border:0;cursor:pointer}}
+.row{{display:flex;flex-direction:row-reverse;gap:8px;margin-top:14px}} button{{flex:1;padding:10px;font:inherit;border-radius:8px;border:0;cursor:pointer}}
 .ok{{background:var(--accent);color:#fff}} .no{{background:#8882;color:inherit}} .err{{color:var(--err);font-size:.9rem;margin:10px 0 0}}
 </style></head><body><main>
 <h1>Connect to ROSE?</h1>
@@ -403,8 +403,8 @@ def login_page(client_name: str, redirect_host: str, req_id: str, error: str = "
             f"<input type='hidden' name='req' value='{html.escape(req_id)}'>"
             "<input type='password' name='passphrase' placeholder='ROSE passphrase' autocomplete='current-password' autofocus required>"
             + (f"<p class='err'>{html.escape(error)}</p>" if error else "")
-            + "<div class='row'><button class='no' name='action' value='deny' formnovalidate>Deny</button>"
-            "<button class='ok' name='action' value='allow'>Allow</button></div></form>"
+            + "<div class='row'><button class='ok' name='action' value='allow'>Allow</button>"
+            "<button class='no' name='action' value='deny' formnovalidate>Deny</button></div></form>"
         )
     return _PAGE.format(client=html.escape(client_name), host=html.escape(redirect_host), body=body)
 
@@ -419,7 +419,7 @@ main{{background:var(--card);border-radius:14px;padding:24px;max-width:460px;wid
 h1{{font-size:1.2rem;margin:0 0 6px}} p{{color:var(--muted);margin:0 0 12px;font-size:.92rem}} b{{color:var(--fg)}}
 pre{{background:var(--code);border-radius:8px;padding:10px;white-space:pre-wrap;word-break:break-word;font-size:.85rem;margin:0 0 14px}}
 input{{width:100%;box-sizing:border-box;padding:10px 12px;font:inherit;border-radius:8px;border:1px solid #8885;background:transparent;color:inherit}}
-.row{{display:flex;gap:8px;margin-top:14px}} button{{flex:1;padding:10px;font:inherit;border-radius:8px;border:0;cursor:pointer}}
+.row{{display:flex;flex-direction:row-reverse;gap:8px;margin-top:14px}} button{{flex:1;padding:10px;font:inherit;border-radius:8px;border:0;cursor:pointer}}
 .ok{{background:var(--accent);color:#fff}} .no{{background:#8882;color:inherit}} .err{{color:var(--err);font-size:.9rem;margin:10px 0 0}}
 </style></head><body><main>{body}</main></body></html>"""
 
@@ -437,8 +437,8 @@ def approval_page(rec: dict | None, message: str = "") -> str:
         f"<form method='post' action='/rose/approve'><input type='hidden' name='id' value='{html.escape(rec['id'])}'>"
         "<input type='password' name='passphrase' placeholder='ROSE passphrase' autocomplete='current-password' required autofocus>"
         + (f"<p class='err'>{html.escape(message)}</p>" if message else "")
-        + "<div class='row'><button class='no' name='action' value='deny' formnovalidate>Deny</button>"
-        "<button class='ok' name='action' value='approve'>Approve</button></div></form>"
+        + "<div class='row'><button class='ok' name='action' value='approve'>Approve</button>"
+        "<button class='no' name='action' value='deny' formnovalidate>Deny</button></div></form>"
     )
     return _APPROVAL_PAGE.format(body=body)
 
