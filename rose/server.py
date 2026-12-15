@@ -47,7 +47,7 @@ INSTRUCTIONS = (
     "only need one answer from (not private content): rose_tool(..., digest='question'). Dedicated tool first, "
     "then run_command presets. Web: user's Brave via open_url + ui_read/ui_click (browser_* only if asked). Apps "
     "TREE-FIRST: ui_list/ui_read, act by name, read back; click_on_screen(target=text), never guessed pixels; "
-    "type_text/press_keys with window=. screen_ocr before take_screenshot; screenshot only for visual questions.\n"
+    "type_text/press_keys with window=. take_screenshot is text-only by default; include_image=true only when you must see it.\n"
     "PROJECTS: code in ~/0x; named project -> open_project(name), never ask its path. 'work mode'/'night mode'/"
     "'break' -> run_routine. 'hand/tell/ask Claude ...' -> hand_to_claude(task, project, confirm=true) with the "
     "user's words; claude_job_status to check. Commits: show message+diff, ask, git_commit(confirm=true), never "
@@ -74,11 +74,11 @@ OPEN_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_
 OPEN_DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
 
 
-def take_screenshot(include_image: bool = True, monitor: int | None = None, include_text: bool = True,
+def take_screenshot(include_image: bool = False, monitor: int | None = None, include_text: bool = True,
                     area: Literal["auto", "active_window", "monitor", "desktop"] = "auto") -> list:
-    """FALLBACK only (no a11y tree, failed read-back, visual question). Saves a PNG; returns a preview +
-    OCR text. area: auto (active window's monitor) | active_window | monitor (needs monitor=) | desktop.
-    Input tools take preview coordinates."""
+    """FALLBACK (no a11y tree). Returns windows + OCR text. include_image=true adds a preview (~1k tokens):
+    only to see layout/visuals. area: auto|active_window|monitor (needs monitor=)|desktop. Input tools take
+    preview coords."""
     return screenshot.snapshot(include_image=include_image, monitor=monitor, include_text=include_text, area=area)
 
 

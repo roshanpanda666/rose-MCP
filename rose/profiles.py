@@ -4,7 +4,7 @@ Profiles are lists of tool names or glob patterns ("phone_*"). Built in:
   dev      code work: files, git, projects, Claude Code handoff, GitHub, Docker, Forge, FreeLLMAPI
   phone    the Android phone plus light laptop control (media, volume, apps, screen, routines)
   desktop  laptop control: apps, windows, input, accessibility tree, browser, audio, Wi-Fi, recording
-  voice    lean set for Claude voice/chat on claude.ai (~40 tools); every other tool stays reachable
+  voice    lean set for Claude voice/chat on claude.ai (25 tools); every other tool stays reachable
            through rose_tools (find) + rose_tool (call), so the per-request tool list is ~4x smaller
   full     every tool (the default, so nothing changes until you pick profiles)
 Every profile except voice also gets CORE (approvals, undo, memory, notifications, today's agenda, ...).
@@ -68,13 +68,10 @@ DESKTOP = [
 
 # Picked from the claude.ai connector's real call log (most used first). Anything else: rose_tools/rose_tool.
 VOICE = [
-    "rose_tools", "rose_tool", "check_approval", "undo_last", "memory_recall", "memory_save",
-    "take_screenshot", "screen_ocr", "click_on_screen", "press_keys", "type_text", "scroll",
-    "focus_window", "list_windows", "close_window", "open_app", "open_url", "ui_list", "ui_read", "ui_click",
-    "phone_ui_list", "phone_click_text", "phone_open_url", "phone_open_app", "phone_type", "phone_scroll",
-    "phone_key", "phone_message", "phone_call", "phone_contacts", "hand_to_claude", "claude_job_status",
-    "search_files", "read_file", "clipboard_write", "media_control", "set_quick_setting", "system_status",
-    "run_routine", "open_project", "whatsapp_inbox", "today_overview", "webcam_capture",
+    "rose_tools", "rose_tool", "press_keys", "take_screenshot", "list_windows", "type_text", "check_approval",
+    "screen_ocr", "focus_window", "phone_screenshot", "phone_tap", "phone_ui_list", "open_url", "search_files",
+    "open_app", "mouse_click", "close_window", "memory_recall", "hand_to_claude", "click_on_screen", "read_file",
+    "phone_click_text", "list_dir", "phone_open_url", "open_path",
 ]
 
 BUILTIN: dict[str, list[str]] = {"dev": DEV, "phone": PHONE, "desktop": DESKTOP, "voice": VOICE}

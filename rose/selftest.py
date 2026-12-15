@@ -77,7 +77,7 @@ def run(full: bool = False, port: int | None = None, phone: bool = False) -> int
         if isinstance(orig, str):
             await c("clipboard_write", {"text": orig})
         rec("list_monitors", isinstance(J(await c("list_monitors", {})), list))
-        r = await c("take_screenshot", {"monitor": 0})
+        r = await c("take_screenshot", {"monitor": 0, "include_image": True})
         rec("take_screenshot", len(imgs(r)) == 1)
         rec("list_apps", "Calculator" in str(J(await c("list_apps", {"filter": "calc"}))))
         rec("list_windows", isinstance(J(await c("list_windows", {})), list))
