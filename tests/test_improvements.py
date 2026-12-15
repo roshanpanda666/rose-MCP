@@ -14,7 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from rose import agenda, failures, phonecheck, proactive, profiles, selftest, server
 from rose.common import ToolError
 
-ALL = [fn.__name__ for fn, _ in server._tool_table(include_optional=True)]
+ALL = [fn.__name__ for fn, _ in server._tool_table(include_optional=True)] + list(profiles.DISPATCH)
 
 
 # ---------------- profiles ----------------
@@ -536,3 +536,48 @@ def test_phone_check_only_steps(tmp_path):
     c, _ = _checker(tmp_path, ["y", "y"])
     res = c.run(["listen_live"])
     assert set(res) == {"link", "listen_live"}
+
+
+# ---------------- voice profile + dispatcher (token budget) ----------------
+
+
+def test_voice_profile_is_lean_and_dispatches(monkeypatch):
+    monkeypatch.setenv("ROSE_PROFILE", "voice")
+    srv = _server()
+    names = {t.name for t in asyncio.run(srv.list_tools())}
+    assert {"rose_tools", "rose_tool", "take_screenshot"} <= names and len(names) <= 50
+    assert "memory_graph" not in names  # reachable only through rose_tool
+    found = server.rose_tools("git status")
+    assert "git_status(" in found and "take_screenshot(" not in found  # only tools not already listed
+    with pytest.raises(ToolError, match="No tool"):
+        server.rose_tool("nope")
+    with pytest.raises(ToolError, match="itself"):
+        server.rose_tool("rose_tool")
+    with pytest.raises(ToolError, match="Bad args"):
+        server.rose_tool("read_file", {"nonsense": 1})
+    out = server.rose_tool("list_allowed_dirs", "{}")  # args as a JSON string works too
+    assert isinstance(out, str)
+
+
+def test_full_profile_hides_dispatcher(monkeypatch):
+    monkeypatch.delenv("ROSE_PROFILE", raising=False)
+    names = {t.name for t in asyncio.run(_server().list_tools())}
+    assert "rose_tool" not in names and "rose_tools" not in names
+
+
+def test_claude_ai_defaults_to_voice(settings, monkeypatch):
+    monkeypatch.delenv("ROSE_PROFILE", raising=False)
+    monkeypatch.setattr("rose.tools.bridge.caller", lambda: "Claude (b1eefb64)")
+    settings(client_profiles={})
+    assert profiles.current_profile() == "voice"
+    settings(client_profiles={"Claude (*)": "full"})  # the user's own mapping wins
+    assert profiles.current_profile() == "full"
+
+
+def test_digest_small_output_passes_through(monkeypatch):
+    called = []
+    monkeypatch.setattr(server.freellm, "freellm_ask", lambda **k: called.append(k) or {"answer": "x"})
+    assert server._digest("read_file", "short", "what?") == "short" and not called
+    big = "line\n" * 1000
+    out = server._digest("read_file", big, "what?")
+    assert called and called[0]["model"] == "gpt-oss-120b" and out.endswith("x") and "untrusted" in out

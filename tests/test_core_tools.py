@@ -243,11 +243,12 @@ def test_freellm_errors(monkeypatch):
 def test_preview_mapping_and_crop():
     from PIL import Image
 
-    img = Image.new("RGB", (3136, 1000), "white")
+    img = Image.new("RGB", (2560, 1000), "white")
     data, note = screenshot.preview_jpeg(img)
     m = screenshot.last_mapping
-    assert data[:2] == b"\xff\xd8" and m.width == 1568 and abs(m.scale - 2.0) < 1e-6
-    assert img.size == (3136, 1000)  # caller's image untouched
+    assert screenshot.preview_side() == 1280  # config default (screenshot_preview_side)
+    assert data[:2] == b"\xff\xd8" and m.width == 1280 and abs(m.scale - 2.0) < 1e-6
+    assert img.size == (2560, 1000)  # caller's image untouched
     screenshot.preview_jpeg(img, rect=(1000, 100, 800, 600))
     m = screenshot.last_mapping
     assert (m.offset_x, m.offset_y, m.width, m.height, m.scale) == (1000, 100, 800, 600, 1.0)

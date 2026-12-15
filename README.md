@@ -378,6 +378,13 @@ deploy/        # systemd user units
 - **Tool profiles** (`rose/profiles.py`, `rose profiles`): `dev` (73 tools), `phone` (110), `desktop` (117),
   `full` (all). Pick per client in config.toml: `client_profiles = {"Phone app" = "phone"}` (labels from
   `rose auth list`), or `rose stdio --profile dev`. Default stays `full`, so nothing changes until you set it.
+- **`voice` profile (token budget)**: claude.ai connections (`"Claude (*)"`) get `voice` by default: ~43
+  tools (~4k tokens of tool definitions per request instead of ~17k for `full`). Every other tool stays
+  reachable: `rose_tools(query)` lists matching tools as one-liners, `rose_tool(name, args)` calls one with the
+  same guard, confirms and approvals. `rose_tool(..., digest="question")` sends a big text result to
+  GPT-OSS 120B via FreeLLMAPI and returns only the answer (external providers: not for private content).
+  Opt out with `client_profiles = {"Claude (*)" = "full"}`. Screenshot previews default to 1280 px
+  (`screenshot_preview_side`), and core memories in the server instructions are capped at 800 chars.
 - **Today** (`rose/agenda.py`): calendar from secret iCal URLs (recurring events, moved/cancelled instances)
   and today's inbox over read-only IMAP. Set up with `rose agenda setup` (stored in `~/rose/auth/agenda.json`,
   0600). Shown in ROSE Desktop > Today and the `today_overview` tool.

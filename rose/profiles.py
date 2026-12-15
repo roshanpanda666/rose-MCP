@@ -4,13 +4,15 @@ Profiles are lists of tool names or glob patterns ("phone_*"). Built in:
   dev      code work: files, git, projects, Claude Code handoff, GitHub, Docker, Forge, FreeLLMAPI
   phone    the Android phone plus light laptop control (media, volume, apps, screen, routines)
   desktop  laptop control: apps, windows, input, accessibility tree, browser, audio, Wi-Fi, recording
+  voice    lean set for Claude voice/chat on claude.ai (~40 tools); every other tool stays reachable
+           through rose_tools (find) + rose_tool (call), so the per-request tool list is ~4x smaller
   full     every tool (the default, so nothing changes until you pick profiles)
-Every profile also gets CORE (approvals, undo, memory, notifications, today's agenda, ...).
+Every profile except voice also gets CORE (approvals, undo, memory, notifications, today's agenda, ...).
 
 Which profile a client gets, first match wins:
   1. env ROSE_PROFILE (stdio: `rose stdio --profile dev`; applies to every client of that process)
   2. config client_profiles = {"<client label>" = "<profile>"}  (labels as in `rose auth list`, e.g.
-     "Phone app", "Forge", "Claude (personal)")
+     "Phone app", "Forge", "Claude (personal)"; glob patterns like "Claude (*)" work too)
   3. config default_profile (default "full")
 Config tool_profiles = {name = [patterns]} adds a profile or replaces a built-in one.
 """
@@ -23,6 +25,7 @@ import os
 from rose.common import ToolError
 
 FULL = "full"
+DISPATCH = ("rose_tools", "rose_tool")  # find/call tools outside a lean profile; pointless in "full"
 
 CORE = [
     "check_approval", "undo_last", "undo_history", "memory_save", "memory_search", "memory_list", "memory_forget", "memory_write", "memory_link",
@@ -63,7 +66,19 @@ DESKTOP = [
     "activity_today", "standup", "rose_maintenance", "push_status",
 ]
 
-BUILTIN: dict[str, list[str]] = {"dev": DEV, "phone": PHONE, "desktop": DESKTOP}
+# Picked from the claude.ai connector's real call log (most used first). Anything else: rose_tools/rose_tool.
+VOICE = [
+    "rose_tools", "rose_tool", "check_approval", "undo_last", "memory_recall", "memory_save",
+    "take_screenshot", "screen_ocr", "click_on_screen", "press_keys", "type_text", "scroll",
+    "focus_window", "list_windows", "close_window", "open_app", "open_url", "ui_list", "ui_read", "ui_click",
+    "phone_ui_list", "phone_click_text", "phone_open_url", "phone_open_app", "phone_type", "phone_scroll",
+    "phone_key", "phone_message", "phone_call", "phone_contacts", "hand_to_claude", "claude_job_status",
+    "search_files", "read_file", "clipboard_write", "media_control", "set_quick_setting", "system_status",
+    "run_routine", "open_project", "whatsapp_inbox", "today_overview", "webcam_capture",
+]
+
+BUILTIN: dict[str, list[str]] = {"dev": DEV, "phone": PHONE, "desktop": DESKTOP, "voice": VOICE}
+NO_CORE = {"voice"}  # lean profiles: CORE tools are reachable through rose_tool instead
 
 
 def profiles() -> dict[str, list[str]]:
@@ -90,7 +105,7 @@ def expand(profile: str, all_tools: list[str]) -> set[str] | None:
     table = profiles()
     if profile not in table:
         raise ToolError(f"Unknown tool profile {profile!r}. Known: {', '.join(names())}.")
-    pats = CORE + table[profile]
+    pats = ([] if profile in NO_CORE else CORE) + table[profile]
     return {t for t in all_tools if any(fnmatch.fnmatchcase(t, p) for p in pats)}
 
 
@@ -106,9 +121,15 @@ def current_profile() -> str:
         who = caller()
     except Exception:
         who = ""
+    from rose.config import DEFAULT_CONFIG
     by_client = cfg.get("client_profiles") or {}
-    if isinstance(by_client, dict) and who in by_client:
-        return str(by_client[who]).strip().lower()
+    if isinstance(by_client, dict):  # built-in defaults (claude.ai -> voice) apply unless the user maps it
+        by_client = {**DEFAULT_CONFIG.get("client_profiles", {}), **by_client}
+        if who in by_client:
+            return str(by_client[who]).strip().lower()
+        for pat, prof in by_client.items():  # glob keys, e.g. "Claude (*)" for every claude.ai connection
+            if any(c in str(pat) for c in "*?[") and fnmatch.fnmatchcase(who, str(pat)):
+                return str(prof).strip().lower()
     return str(cfg.get("default_profile") or FULL).strip().lower()
 
 
@@ -119,7 +140,9 @@ def apply(mcp) -> None:
     async def list_tools():
         tools = await list_all()
         allowed = expand(current_profile(), [t.name for t in tools])
-        return tools if allowed is None else [t for t in tools if t.name in allowed]
+        if allowed is None:
+            return [t for t in tools if t.name not in DISPATCH]
+        return [t for t in tools if t.name in allowed]
 
     async def call_tool(name, arguments, context=None):
         prof = current_profile()

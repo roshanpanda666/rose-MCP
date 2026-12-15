@@ -471,6 +471,8 @@ _PHONE_CHECK = {"phone_call": "call", "phone_message": "message", "phone_lost_mo
                 "phone_stop_sound": "lost_mode", "phone_power": "reboot", "phone_mic_record": "listen_live",
                 "phone_speak": "hold_to_talk", "phone_photo": "lost_mode"}
 _MANUAL = {
+    "rose_tools": "voice-profile dispatcher (hidden in the full profile); unit-tested in tests/test_improvements.py",
+    "rose_tool": "voice-profile dispatcher (hidden in the full profile); unit-tested in tests/test_improvements.py",
     "power_control": "sleeps/restarts the laptop",
     "bluetooth_connect": "needs a paired device nearby",
     "git_commit": "creates a real commit", "project_run": "starts a project's task", "new_project": "creates a project in ~/0x",

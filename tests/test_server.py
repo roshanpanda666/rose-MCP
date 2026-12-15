@@ -42,7 +42,7 @@ def test_schemas_are_compact_but_keep_property_names():
     assert '"title": "' not in blob.replace('"title": {"type"', "")  # no auto titles left
     notif = by_name["send_notification"].input_schema
     assert "title" in notif["properties"] and notif["required"] == ["title"]
-    assert by_name["take_screenshot"].input_schema["properties"]["monitor"]["type"] == ["integer", "null"]
+    assert by_name["take_screenshot"].input_schema["properties"]["monitor"] == {"type": "integer"}
 
 
 def test_compact_schema_unit():
@@ -50,7 +50,7 @@ def test_compact_schema_unit():
         "title": {"title": "Title", "type": "string"},
         "n": {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None, "title": "N"}}}
     assert server.compact_schema(schema) == {"type": "object", "properties": {
-        "title": {"type": "string"}, "n": {"default": None, "type": ["integer", "null"]}}}
+        "title": {"type": "string"}, "n": {"type": "integer"}}}  # optional; default null implied
 
 
 def test_disabled_tools(settings):

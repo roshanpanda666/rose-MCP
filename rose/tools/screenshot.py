@@ -202,6 +202,16 @@ def _open(source: str | PILImage) -> PILImage:
     return source
 
 
+def preview_side() -> int:
+    """Longest side of the screenshot preview sent to the model (config screenshot_preview_side).
+    Image tokens grow with area: 1568px ~1.8k tokens, 1280px ~1.2k, 1024px ~0.8k."""
+    from rose.config import load_config
+    try:
+        return max(512, min(int(load_config().get("screenshot_preview_side", 1280) or 1280), MAX_SIDE))
+    except (TypeError, ValueError):
+        return MAX_SIDE
+
+
 def preview_jpeg(source: str | PILImage, monitor: int | None = None, quality: int = 80,
                  rect: Rect | None = None) -> tuple[bytes, str]:
     """Downscaled JPEG of a screenshot (a path or an image; optionally cropped to a monitor or rect).
@@ -218,7 +228,8 @@ def preview_jpeg(source: str | PILImage, monitor: int | None = None, quality: in
     else:
         img = img.copy()  # thumbnail() works in place; never touch the caller's image
     full_w = img.width
-    img.thumbnail((MAX_SIDE, MAX_SIDE))
+    side = preview_side()
+    img.thumbnail((side, side))
     scale = full_w / img.width
     last_mapping = Mapping(ox, oy, scale, img.width, img.height)
     buf = BytesIO()
@@ -293,7 +304,9 @@ def snapshot(include_image: bool = True, monitor: int | None = None, include_tex
             path = str(_new_path())
             saved = pool.submit(img.save, path, format="PNG", compress_level=1)
         prev = pool.submit(preview_jpeg, img, None, 80, rect) if include_image else None
-        text = pool.submit(screen_text, img, None, 4000, rect, wins or []) if include_text else None
+        # With the image attached the OCR text is a helper, not the only view: keep it shorter.
+        text = pool.submit(screen_text, img, None, 1500 if include_image else 4000, rect, wins or []) \
+            if include_text else None
         if saved is not None:
             saved.result()
         out: list = []
