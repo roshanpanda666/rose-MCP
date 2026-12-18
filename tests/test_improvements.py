@@ -559,6 +559,15 @@ def test_voice_profile_is_lean_and_dispatches(monkeypatch):
     assert isinstance(out, str)
 
 
+def test_laptop_toggles_found_by_rose_tools(monkeypatch):
+    monkeypatch.setenv("ROSE_PROFILE", "voice")
+    _server()
+    found = server.rose_tools("on off")
+    for name in ("bluetooth_power(state)", "wifi_power(state, confirm?, undo_after?)", "caffeine_mode(state)"):
+        assert name in found
+    assert "caffeine_mode(" in server.rose_tools("caffeine") and "wifi_power(" in server.rose_tools("wifi radio")
+
+
 def test_full_profile_hides_dispatcher(monkeypatch):
     monkeypatch.delenv("ROSE_PROFILE", raising=False)
     names = {t.name for t in asyncio.run(_server().list_tools())}

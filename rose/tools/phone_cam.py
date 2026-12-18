@@ -417,6 +417,9 @@ def phone_camera_live_stream(camera: Literal["back", "front"] = "back", quality:
             "content_type": f"multipart/x-mixed-replace;boundary={BOUNDARY}",
             "next": "phone_camera_live_frame(after=seq) for newer frames; phone_camera_live_stop when done.",
             "max_minutes": MAX_SECONDS // 60}
+    from rose import output
+    if not output.full_images():  # a model can't open the stream URL; the next step is in the instructions
+        info = {k: info[k] for k in ("camera", "seq", "torch", "max_minutes")}
     return [json.dumps(info), Image(data=jpeg, format="jpeg")]
 
 

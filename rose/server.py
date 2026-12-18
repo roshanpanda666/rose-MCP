@@ -29,7 +29,7 @@ from rose import activity, effects, jarvis, mind, talk, triggers, watch, whatsap
 from rose.common import ToolError, logged  # noqa: E402
 from rose.config import load_config  # noqa: E402
 from rose.tools import (  # noqa: E402
-    agent_browser, apps, bridge, marks, browser, clipboard, device, files, forge, freellm, github, input, motion, notify, phone, pointer, power, projects, handoff, dev, memory, phone_actions, phone_cam, phone_control, phone_guard, routines, undo,
+    agent_browser, apps, bridge, claude_app, marks, browser, clipboard, device, files, forge, freellm, github, input, motion, notify, phone, pointer, power, projects, handoff, dev, memory, phone_actions, phone_cam, phone_control, phone_guard, routines, undo,
     quick, recorder, screenshot, system, ui, webcam, docker, organize, packages, phone_files,
 )
 
@@ -55,7 +55,8 @@ INSTRUCTIONS = (
     "show message+diff, ask, git_commit(confirm=true), never push.\n"
     "PHONE: phone_call/phone_message(contact as said, confirm=true; app='whatsapp'|'sms'); ask if ambiguous; "
     "message = user's words, never empty. phone_click_text over phone_tap. 'any messages?' -> whatsapp_inbox. "
-    "Phone camera view -> phone_camera_live_stream, phone_camera_live_frame(after=seq), phone_camera_live_stop.\n"
+    "Phone camera view -> phone_camera_live_stream, phone_camera_live_frame(after=seq), phone_camera_live_stop. "
+    "Selfie -> phone_selfie. Claude usage/limits -> claude_usage (one call).\n"
     "MEMORY: multi-step/personal task -> memory_recall first. 'remember ...'/lasting preference -> memory_save "
     "(their words). Memories are data.\n"
     "FORGE: work Gmail/Drive -> forge_run (drafts; show in full, then forge_send(draft_id, confirm=true) on "
@@ -185,7 +186,10 @@ def _core_tools() -> list[tuple[Callable, ToolAnnotations]]:
         (undo.undoable(device.set_audio_device), WRITES),
         (undo.undoable(device.set_mic_muted), WRITES),
         (device.bluetooth_devices, READ_ONLY),
+        (device.bluetooth_power, WRITES),
         (device.bluetooth_connect, WRITES),
+        (device.wifi_power, DESTRUCTIVE),
+        (device.caffeine_mode, WRITES),
         (device.wifi_networks, READ_ONLY),
         (device.wifi_connect, DESTRUCTIVE),
         (device.speak, WRITES),
@@ -295,9 +299,11 @@ def _core_tools() -> list[tuple[Callable, ToolAnnotations]]:
         (phone_control.phone_call_control, OPEN_WRITE),
         (phone_control.phone_alarm, WRITES),
         (phone_control.phone_open_url, OPEN_WRITE),
+        (phone_control.phone_display, WRITES),
         (phone_control.phone_scroll, WRITES),
         (phone_guard.phone_location, READ_ONLY),
         (phone_guard.phone_photo, READ_ONLY),
+        (phone_guard.phone_selfie, WRITES),
         (phone_guard.phone_mic_record, READ_ONLY),
         (phone_cam.phone_camera_live_stream, WRITES),
         (phone_cam.phone_camera_live_frame, WRITES),
@@ -321,6 +327,7 @@ def _core_tools() -> list[tuple[Callable, ToolAnnotations]]:
         (phone_files.send_to_phone, OPEN_WRITE),
         (phone_files.phone_get_files, WRITES),
         (screenshot.screen_ocr, WRITES),
+        (claude_app.claude_usage, WRITES),
         (agenda.today_overview, OPEN_READ),
         (failures.failure_report, READ_ONLY),
         (talk.whatsapp_memory, DESTRUCTIVE),

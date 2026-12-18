@@ -474,6 +474,73 @@ def phone_photo(camera: Literal["back", "front"] = "back") -> list:
     return [f"Phone {camera} camera photo saved to {path}.{lit}", Image(data=jpg, format="jpeg")]
 
 
+CAMERA_DIR = "/sdcard/DCIM/Camera"
+# Front-camera hints for the camera app: each maker reads a different extra, the rest are ignored.
+SELFIE_INTENT = ("am start -W -a android.media.action.STILL_IMAGE_CAMERA --ei android.intent.extras.CAMERA_FACING 1 "
+                 "--ei android.intent.extras.LENS_FACING_FRONT 1 --ez android.intent.extra.USE_FRONT_CAMERA true")
+SHUTTER_RE = re.compile(r"\b(shutter|take (a )?(photo|picture|selfie)|capture( button)?|camera button)\b", re.I)
+PHOTO_EXT = (".jpg", ".jpeg", ".heic", ".heif", ".png", ".webp")
+
+
+def _newest_camera_file() -> str:
+    out = str(phone._adb("shell", f"ls -t {CAMERA_DIR} 2>/dev/null | head -n 8", timeout=15))
+    return next((n.strip() for n in out.splitlines()
+                 if n.strip().lower().endswith(PHOTO_EXT) and "/" not in n), "")
+
+
+def _shutter(nodes: list[dict]) -> dict | None:
+    for n in nodes:
+        label = f"{n['desc']} {n['text']} {n['id'].rsplit('/', 1)[-1].replace('_', ' ')}"
+        if n["clickable"] and SHUTTER_RE.search(label) and "video" not in label.lower():
+            return n
+    return None
+
+
+def phone_selfie(delay: int = 0) -> list:
+    """Selfie with the phone's own camera app (front camera, the app's processing, saved in the phone's gallery and
+    ~/rose/phone). One call. delay: seconds to wait before the shutter (0-10). phone_photo = silent, no app."""
+    from mcp.server.mcpserver import Image
+
+    from rose.tools import phone_actions, phone_cam
+    if phone_cam._active():
+        raise ToolError("The phone camera live view is using the camera; stop it (phone_camera_live_stop) first.")
+    phone_actions._awake()  # a locked phone: clear error, nothing opened
+    before = _newest_camera_file()
+    phone._adb("shell", SELFIE_INTENT, timeout=20)
+    time.sleep(1.5 + max(0, min(int(delay), 10)))
+    button = phone_actions._wait_ui(_shutter, 3)
+    if button:
+        phone_actions._tap(button)
+    else:  # no labelled shutter: the camera key works in most camera apps
+        phone._shell("input", "keyevent", "KEYCODE_CAMERA")
+    name, end = "", time.monotonic() + 10
+    while time.monotonic() < end:
+        time.sleep(0.7)
+        name = _newest_camera_file()
+        if name and name != before:
+            break
+    else:
+        name = ""
+    phone._shell("input", "keyevent", "KEYCODE_HOME")  # close the camera app: camera off
+    if not name:
+        raise ToolError("The camera app opened but no new photo appeared (no shutter found). phone_photo"
+                        "(camera='front') takes one without the app.")
+    time.sleep(0.5)  # the app may still be writing the file
+    local = _out(f"selfie-{_stamp()}{Path(name).suffix.lower()}")
+    phone._adb("pull", "-a", f"{CAMERA_DIR}/{name}", str(local), timeout=120)
+    text = f"Selfie taken with the phone's camera app: {name} in its gallery, copy at {local}."
+    try:
+        from io import BytesIO
+
+        from PIL import Image as PILImage
+        pic = PILImage.open(local).convert("RGB")
+        buf = BytesIO()
+        pic.save(buf, format="JPEG", quality=85)
+        return [text, Image(data=buf.getvalue(), format="jpeg")]
+    except Exception:  # HEIC without a decoder: the file is still on disk
+        return [text + " (Can't preview this image format.)"]
+
+
 # ---------------- microphone ----------------
 
 def _pcm_level(pcm: bytes) -> float:

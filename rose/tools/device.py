@@ -120,6 +120,68 @@ def bluetooth_devices() -> list[dict]:
             for (addr, name), info in zip(devs, infos, strict=True)]
 
 
+def _bt_is_powered() -> bool:
+    return "Powered: yes" in _bt("show", timeout=5)
+
+
+def bluetooth_power(state: Literal["on", "off"]) -> str:
+    """Turn the laptop's Bluetooth adapter on or off (bluetoothctl power on|off)."""
+    state = str(state).strip().lower()  # type: ignore[assignment]
+    state = {"true": "on", "yes": "on", "1": "on", "false": "off", "no": "off", "0": "off"}.get(state, state)
+    if state not in ("on", "off"):
+        raise ToolError(f"Use on or off, not '{state}'.")
+    on = state == "on"
+    if _bt_is_powered() == on:
+        return f"Bluetooth already {state}."
+    out = _bt("power", state)
+    if on and not _bt_is_powered():
+        # Soft-blocked by GNOME's Bluetooth toggle (rfkill): clear it the way GNOME does, then retry.
+        from rose.tools.quick import _busbool
+        try:
+            _busbool("BluetoothAirplaneMode", False)
+        except Exception:
+            pass
+        out = _bt("power", "on")
+    if _bt_is_powered() != on:
+        raise ToolError(f"Couldn't turn Bluetooth {state}. {out.strip()[-160:] or 'No Bluetooth adapter found?'}")
+    return f"Bluetooth {state}."
+
+
+def _on_off(state: str) -> str:
+    state = str(state).strip().lower()
+    state = {"true": "on", "yes": "on", "1": "on", "false": "off", "no": "off", "0": "off"}.get(state, state)
+    if state not in ("on", "off"):
+        raise ToolError(f"Use on or off, not '{state}'.")
+    return state
+
+
+def wifi_power(state: Literal["on", "off"], confirm: bool = False, undo_after: int = 120) -> str:
+    """Turn the laptop's Wi-Fi radio on or off (nmcli radio wifi on|off). Off cuts ROSE's link: confirm=true,
+    auto-undone after undo_after seconds."""
+    from rose.tools import quick
+
+    state = _on_off(state)
+    if (_out(["nmcli", "radio", "wifi"]) == "enabled") == (state == "on"):
+        return f"Wi-Fi already {state}."
+    if state == "on":
+        run(["nmcli", "radio", "wifi", "on"])
+        return "Wi-Fi on."
+    return quick._network_cut("wifi_off", ["nmcli", "radio", "wifi", "off"], ["nmcli", "radio", "wifi", "on"],
+                              confirm, undo_after)
+
+
+def caffeine_mode(state: Literal["on", "off"]) -> str:
+    """Turn the GNOME Caffeine extension on or off (on = screen and laptop stay awake)."""
+    from rose.tools import quick
+
+    state = _on_off(state)
+    if not quick.CAFFEINE_SCHEMAS.exists():
+        raise ToolError("The Caffeine GNOME extension isn't installed.")
+    if (quick._gset(quick.CAFFEINE, "user-enabled") == "true") == (state == "on"):
+        return f"Caffeine already {state}."
+    return quick.set_quick_setting("caffeine", state)
+
+
 def bluetooth_connect(device: str, connect: bool = True) -> str:
     """Connect/disconnect a paired Bluetooth device (name part or address)."""
     devs = bluetooth_devices()

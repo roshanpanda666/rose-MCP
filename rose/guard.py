@@ -62,22 +62,22 @@ UNTRUSTED_TOOLS = {
     "explain_error", "claude_job_status", "claude_session_read", "activity_today", "standup", "list_projects",
     "phone_contacts", "phone_ui_list", "phone_notifications", "phone_status", "whatsapp_inbox", "whatsapp_memory",
     "today_overview", "failure_report",
-    "clipboard_history", "screen_ocr", "find_on_screen", "screen_elements", "docker", "list_routines",
+    "clipboard_history", "screen_ocr", "claude_usage", "find_on_screen", "screen_elements", "docker", "list_routines",
     "list_triggers", "phone_get_files", "check_approval", "undo_history", "recording_list", "jarvis_look",
     "phone_camera_live_stream", "phone_camera_live_frame",
 }
 
 # Mouse/keyboard control from a remote client needs approval, because a click can press "Send"
 # without any confirm step.
-GUI_TOOLS = {"hand_to_claude", "phone_call", "phone_message", "phone_click_text", "mouse_click", "mouse_move", "click_on_screen", "run_routine", "scroll", "type_text", "press_keys", "ui_click", "ui_fill",
+GUI_TOOLS = {"hand_to_claude", "phone_call", "phone_message", "phone_click_text", "mouse_click", "mouse_move", "click_on_screen", "claude_usage", "run_routine", "scroll", "type_text", "press_keys", "ui_click", "ui_fill",
              "browser_click", "browser_fill", "browser_press",
              # agent-browser drives the user's signed-in browser: opening a URL can leak data too
              "agent_browser_open", "agent_browser_click", "agent_browser_fill", "agent_browser_press",
              # the phone (ADB): taps and typing can send messages; connecting grants control
              "phone_connect", "phone_tap", "phone_swipe", "phone_type", "phone_key", "phone_open_app",
              "phone_volume", "phone_media", "phone_setting", "phone_screen", "phone_notifications",
-             "phone_call_control", "phone_alarm", "phone_open_url", "phone_scroll",
-             "phone_speak", "phone_stop_sound", "phone_power", "phone_lost_mode",
+             "phone_call_control", "phone_alarm", "phone_open_url", "phone_display", "phone_scroll",
+             "phone_speak", "phone_stop_sound", "phone_power", "phone_lost_mode", "phone_selfie",
              # run code or act later without the user watching
              "project_run", "save_routine", "schedule_add",
              # move data off the laptop
@@ -123,7 +123,7 @@ GRANT_FILE = ROSE_HOME / "approval_grant.json"
 # Always approval-gated for remote clients, whatever approval_required_tools says (camera access).
 ALWAYS_APPROVE = {"webcam_capture", "webcam_live_frame", "webcam_live_stream", "mic_live_start", "motion_watch_start",
                   # the phone's camera, microphone and whereabouts
-                  "phone_location", "phone_photo", "phone_mic_record", "phone_lost_mode",
+                  "phone_location", "phone_photo", "phone_selfie", "phone_mic_record", "phone_lost_mode",
                   "phone_camera_live_stream", "phone_camera_live_frame",
                   # continuous screen watching (Jarvis mode): only the user starts it, out of band for remotes
                   "jarvis_start"}

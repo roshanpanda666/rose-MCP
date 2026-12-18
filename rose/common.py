@@ -67,7 +67,7 @@ REDACT_ARGS = {"text", "content", "find", "replace", "append", "value", "pairing
                "message", "body", "code", "secret", "token"}
 # Tools whose results are outside content (files, clipboard, pages, notifications): log only the size.
 REDACT_RESULTS = {"read_file", "clipboard_read", "clipboard_history", "browser_read", "ui_read", "ui_list",
-                  "agent_browser_read", "agent_browser_snapshot", "screen_ocr", "phone_notifications",
+                  "agent_browser_read", "agent_browser_snapshot", "screen_ocr", "claude_usage", "phone_notifications",
                   "memory_search", "memory_list", "bridge_read", "today_overview", "phone_ui_list",
                   "phone_contacts", "forge_status", "check_approval", "memory_recall", "memory_graph",
                   "whatsapp_inbox", "whatsapp_memory", "jarvis_look"}

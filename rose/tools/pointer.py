@@ -95,9 +95,8 @@ def _tsv_cached(gray, procs: list | None) -> str:
     return tsv
 
 
-def _ocr_candidates(target: list[str], area: str, procs: list | None = None) -> tuple[list[dict], str]:
-    """OCR word boxes matching `target`. `procs` (optional) collects the tesseract process so a caller that no
-    longer needs the result can kill it."""
+def _ocr_rows(area: str, procs: list | None = None) -> tuple[list[list[dict]], int, int, str]:
+    """OCR word boxes of `area`, grouped into screen rows (left to right): (rows, offset x, offset y, label)."""
     img = screenshot._grab_x11()
     if img is None:
         raise ToolError("Can't capture the screen for OCR (X11 only).")
@@ -126,17 +125,45 @@ def _ocr_candidates(target: list[str], area: str, procs: list | None = None) -> 
         cy, h = (w["y0"] + w["y1"]) / 2, w["y1"] - w["y0"]
         row = next((r for r in rows if abs((r[0]["y0"] + r[0]["y1"]) / 2 - cy) <= max(4, h * 0.5)), None)
         (row.append(w) if row is not None else rows.append([w]))
+    for ws in rows:
+        ws.sort(key=lambda w: w["x0"])
+    return rows, ox, oy, label
+
+
+def _wide_gap(a: dict, b: dict) -> bool:
+    """A gap between two words on a row wider than ~1.2 word heights: they belong to different labels."""
+    return b["x0"] - a["x1"] > 1.2 * max(a["y1"] - a["y0"], b["y1"] - b["y0"])
+
+
+def ocr_phrases(area: str = "active_window") -> list[dict]:
+    """Every label OCR reads in `area`: [{text, x, y}] with screen-pixel centres, top to bottom."""
+    rows, ox, oy, _ = _ocr_rows(area)
+    out = []
+    for ws in rows:
+        start = 0
+        for i in range(1, len(ws) + 1):
+            if i == len(ws) or _wide_gap(ws[i - 1], ws[i]):
+                span = ws[start:i]
+                x0, y0 = min(w["x0"] for w in span), min(w["y0"] for w in span)
+                x1, y1 = max(w["x1"] for w in span), max(w["y1"] for w in span)
+                out.append({"text": " ".join(w["t"] for w in span), "x": round(ox + (x0 + x1) / 2),
+                            "y": round(oy + (y0 + y1) / 2)})
+                start = i
+    return sorted(out, key=lambda p: (p["y"], p["x"]))
+
+
+def _ocr_candidates(target: list[str], area: str, procs: list | None = None) -> tuple[list[dict], str]:
+    """OCR word boxes matching `target`. `procs` (optional) collects the tesseract process so a caller that no
+    longer needs the result can kill it."""
+    rows, ox, oy, label = _ocr_rows(area, procs)
     out = []
     n = len(target)
     for ws in rows:
-        ws.sort(key=lambda w: w["x0"])
         for i in range(len(ws)):
             for j in range(i + 1, min(len(ws), i + n + 1) + 1):
                 span = ws[i:j]
-                if j - i > 1:
-                    a, b = span[-2], span[-1]
-                    if b["x0"] - a["x1"] > 1.2 * max(a["y1"] - a["y0"], b["y1"] - b["y0"]):
-                        break  # gap too wide: a different label
+                if j - i > 1 and _wide_gap(span[-2], span[-1]):
+                    break  # gap too wide: a different label
                 sc = _score(target, _norm(" ".join(w["t"] for w in span)))
                 if sc >= 0.8:
                     x0, y0 = min(w["x0"] for w in span), min(w["y0"] for w in span)

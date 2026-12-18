@@ -40,7 +40,7 @@ DEV = [
     "list_projects", "open_project", "open_path", "new_project", "hand_to_claude", "claude_job_status", "claude_session_read",
     "git_*", "project_*", "explain_error", "docker", "github_*", "list_commands", "run_command", "stop_process",
     "activity_today", "standup", "forge_*", "freellm_*", "package_updates", "screen_ocr", "take_screenshot",
-    "list_windows", "focus_window", "open_url", "open_app", "list_apps", "list_triggers",
+    "list_windows", "focus_window", "open_url", "open_app", "list_apps", "list_triggers", "claude_usage",
 ]
 
 PHONE = [
@@ -59,11 +59,11 @@ DESKTOP = [
     "agent_browser_*", "jarvis_*", "where_am_i", "screen_marks", "click_mark", "click_here", "list_apps", "open_app", "open_url", "open_path", "list_windows", "focus_window", "close_window",
     "move_window", "arrange_window", "minimize_window", "resize_window", "tile_windows", "workspace", "quick_settings", "set_quick_setting",
     "lock_screen", "power_control", "media_control", "audio_devices", "set_audio_device", "set_mic_muted",
-    "bluetooth_*", "wifi_*", "speak", "stop_process", "list_commands", "run_command", "webcam_*", "list_cameras",
+    "bluetooth_*", "wifi_*", "caffeine_mode", "speak", "stop_process", "list_commands", "run_command", "webcam_*", "list_cameras",
     "mic_*", "motion_*", "recording_*", "run_routine", "list_routines", "save_routine", "schedule_*",
     "list_triggers", "write_file", "move_file", "create_folder", "copy_file", "trash_file", "edit_file",
     "zip_files", "unzip_file", "sort_downloads", "package_updates", "open_project", "list_projects",
-    "activity_today", "standup", "rose_maintenance", "push_status",
+    "activity_today", "standup", "rose_maintenance", "push_status", "claude_usage",
 ]
 
 # Picked from the claude.ai connector's real call log (most used first). Anything else: rose_tools/rose_tool.

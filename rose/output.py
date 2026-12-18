@@ -252,6 +252,90 @@ def add_here(result: Any, line: str) -> Any:
     return f"{result}\n{line}" if result else line
 
 
+# ---------------- images for model clients ----------------
+# Image tokens grow with pixel area (~w*h/750), not with JPEG quality, so model clients get photos and live frames
+# scaled down (config model_image_side / model_frame_side); the full-resolution file stays on disk. The Rose apps
+# (config full_image_clients) draw these images on a screen, so they keep the full size. Tools whose images map
+# back to screen/phone coordinates (take_screenshot, phone_screenshot, screen_frame, screen_marks) size their own
+# previews and are not touched here.
+PHOTO_TOOLS = {"phone_photo", "phone_selfie", "webcam_capture", "phone_lost_mode", "motion_events",
+               "phone_get_files"}
+FRAME_TOOLS = {"phone_camera_live_stream", "phone_camera_live_frame", "webcam_live_frame"}
+
+
+def full_images(client: str | None = None) -> bool:
+    """True for clients that draw images themselves (the Rose apps): full-size images and full JSON."""
+    from fnmatch import fnmatchcase
+
+    who = client if client is not None else _client()
+    pats = load_config(copy=False).get("full_image_clients") or []
+    return any(fnmatchcase(who, str(p)) for p in pats)
+
+
+def image_tokens(width: int, height: int) -> int:
+    """Rough Claude image cost: ~w*h/750 tokens after its own downscale to 1568 px on the long side."""
+    k = min(1.0, 1568 / max(width, height, 1))
+    return round(width * k * height * k / 750)
+
+
+def shrink_image(img: Any, side: int, quality: int = 80) -> tuple[Any, tuple[int, int], tuple[int, int]]:
+    """(image, original size, sent size): a JPEG copy scaled to `side` px on the long side when bigger."""
+    from io import BytesIO
+
+    from PIL import Image as PILImage
+
+    try:
+        pic = PILImage.open(BytesIO(img.data))
+        pic.load()
+    except Exception:
+        return img, (0, 0), (0, 0)
+    size = pic.size
+    if side <= 0 or max(size) <= side:
+        return img, size, size
+    pic = pic.convert("RGB")
+    pic.thumbnail((side, side), PILImage.Resampling.LANCZOS)
+    buf = BytesIO()
+    pic.save(buf, format="JPEG", quality=quality, optimize=True)
+    return type(img)(data=buf.getvalue(), format="jpeg"), size, pic.size
+
+
+def lean_media(name: str, parts: Any, client: str | None = None) -> Any:
+    """Scale the images in a [text, Image, ...] result for model clients and log their token cost."""
+    if not isinstance(parts, list) or not any(_is_media(x) for x in parts):
+        return parts
+    cfg = load_config(copy=False)
+    side = 0
+    if not full_images(client):
+        if name in PHOTO_TOOLS:
+            side = int(cfg.get("model_image_side", 1024) or 0)
+        elif name in FRAME_TOOLS:
+            side = int(cfg.get("model_frame_side", 768) or 0)
+    out, tokens, notes = [], 0, []
+    for x in parts:
+        if type(x).__name__ == "Image":
+            x, before, after = shrink_image(x, side)
+            tokens += image_tokens(*after) if after[0] else 0
+            if before != after:
+                notes.append(f"[image sent at {after[0]}x{after[1]} (full {before[0]}x{before[1]} on disk)]")
+        out.append(x)
+    if tokens and depth() == 0 and int(cfg.get("large_output_chars", 4000) or 0):
+        _log_image(name, tokens)
+    if notes and name in PHOTO_TOOLS:  # live frames come many times a second: no note on each
+        out.append(" ".join(notes))
+    return out
+
+
+def _log_image(name: str, tokens: int) -> None:
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": datetime.now().isoformat(timespec="seconds"), "tool": name, "chars": 0,
+               "tokens_est": tokens, "truncated": False, "image": True}
+        with (LOG_DIR / f"output-{datetime.now():%Y-%m-%d}.jsonl").open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
 def shaped(name: str, fn: Callable) -> Callable:
     """Wrap a tool so its result goes through `shape_result` with the current config limits."""
 
@@ -262,6 +346,7 @@ def shaped(name: str, fn: Callable) -> Callable:
         cfg = load_config()
         out = shape_result(name, result, int(cfg.get("max_output_chars", 8000) or 0),
                            int(cfg.get("large_output_chars", 4000) or 0))
+        out = lean_media(name, out)
         if isinstance(out, str) and _depth.get() == 0:  # only results the model reads directly
             out = diff_only(name, kwargs, out)
         return add_here(out, here_dedupe(here_suffix(name)))

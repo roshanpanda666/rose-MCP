@@ -251,8 +251,8 @@ def test_preview_mapping_and_crop():
     img = Image.new("RGB", (2560, 1000), "white")
     data, note = screenshot.preview_jpeg(img)
     m = screenshot.last_mapping
-    assert screenshot.preview_side() == 1280  # config default (screenshot_preview_side)
-    assert data[:2] == b"\xff\xd8" and m.width == 1280 and abs(m.scale - 2.0) < 1e-6
+    assert screenshot.preview_side() == 1024  # config default (screenshot_preview_side)
+    assert data[:2] == b"\xff\xd8" and m.width == 1024 and abs(m.scale - 2.5) < 1e-6
     assert img.size == (2560, 1000)  # caller's image untouched
     screenshot.preview_jpeg(img, rect=(1000, 100, 800, 600))
     m = screenshot.last_mapping
@@ -369,3 +369,97 @@ def test_new_gui_tools_need_remote_approval(monkeypatch):
     guarded = guard.guarded("phone_tap", lambda x, y: "tapped", read_only=False)
     assert guarded(1, 2)["status"] == "approval_required"
     assert "power_control" not in guard.GUI_TOOLS  # it has confirm=true -> approval anyway
+
+
+def test_bluetooth_power(monkeypatch):
+    from rose.tools import device
+
+    powered = {"v": False}
+    calls = []
+
+    def fake_bt(*args, timeout=15):
+        calls.append(args)
+        if args == ("show",):
+            return f"Controller AA\n\tPowered: {'yes' if powered['v'] else 'no'}\n"
+        if args[0] == "power":
+            powered["v"] = args[1] == "on"
+        return ""
+
+    monkeypatch.setattr(device, "_bt", fake_bt)
+    assert device.bluetooth_power("on") == "Bluetooth on."
+    assert ("power", "on") in calls
+    assert device.bluetooth_power("on") == "Bluetooth already on."
+    assert device.bluetooth_power("off") == "Bluetooth off."
+    assert ("power", "off") in calls
+    with pytest.raises(ToolError, match="on or off"):
+        device.bluetooth_power("maybe")
+
+    # Adapter refuses to power on (e.g. rfkill blocked and unblock fails): clear error, not a false "on".
+    monkeypatch.setattr(device, "_bt", lambda *a, timeout=15: "" if a[0] == "power" else "Powered: no")
+    monkeypatch.setattr(quick, "_busbool", lambda *a: False)
+    with pytest.raises(ToolError, match="Couldn't turn Bluetooth on"):
+        device.bluetooth_power("on")
+
+
+def test_wifi_power(monkeypatch):
+    from rose.tools import device
+
+    radio = {"v": "disabled"}
+    ran, scheduled = [], []
+    monkeypatch.setattr(device, "_out", lambda cmd, **k: radio["v"] if cmd == ["nmcli", "radio", "wifi"] else "")
+
+    def fake_run(cmd, **k):
+        ran.append(cmd)
+        radio["v"] = "enabled" if cmd[-1] == "on" else "disabled"
+
+    monkeypatch.setattr(device, "run", fake_run)
+    monkeypatch.setattr(quick, "_schedule", lambda cmd, secs, name: scheduled.append((cmd, secs)))
+
+    assert device.wifi_power("on") == "Wi-Fi on."
+    assert ran == [["nmcli", "radio", "wifi", "on"]]
+    assert device.wifi_power("yes") == "Wi-Fi already on."
+
+    # Off cuts ROSE's own link: refused without confirm, nothing scheduled.
+    with pytest.raises(ToolError, match="confirm=true"):
+        device.wifi_power("off")
+    assert scheduled == []
+
+    # With confirm: undo scheduled first, then the delayed cut; never run directly.
+    assert "automatically undone" in device.wifi_power("off", confirm=True, undo_after=60)
+    assert scheduled[0] == (["nmcli", "radio", "wifi", "on"], quick.CUT_DELAY + 60)
+    assert scheduled[1] == (["nmcli", "radio", "wifi", "off"], quick.CUT_DELAY)
+    assert ran == [["nmcli", "radio", "wifi", "on"]]
+
+    radio["v"] = "disabled"
+    assert device.wifi_power("off") == "Wi-Fi already off."  # no confirm needed when nothing changes
+    with pytest.raises(ToolError, match="on or off"):
+        device.wifi_power("maybe")
+
+
+def test_caffeine_mode(monkeypatch, tmp_path):
+    from rose.tools import device
+
+    keys = {"user-enabled": "false", "cli-toggle": "false"}
+
+    def fake_gset(schema, key, value=None):
+        if value is None:
+            return keys[key]
+        keys[key] = value
+        if key == "cli-toggle":  # the extension flips itself when this key changes
+            keys["user-enabled"] = "false" if keys["user-enabled"] == "true" else "true"
+        return value
+
+    monkeypatch.setattr(quick, "CAFFEINE_SCHEMAS", tmp_path)
+    monkeypatch.setattr(quick, "_gset", fake_gset)
+
+    assert device.caffeine_mode("on").startswith("Caffeine on")
+    assert keys["user-enabled"] == "true"
+    assert device.caffeine_mode("on") == "Caffeine already on."
+    assert device.caffeine_mode("off") == "Caffeine off."
+    assert keys["user-enabled"] == "false"
+    with pytest.raises(ToolError, match="on or off"):
+        device.caffeine_mode("maybe")
+
+    monkeypatch.setattr(quick, "CAFFEINE_SCHEMAS", tmp_path / "missing")
+    with pytest.raises(ToolError, match="isn't installed"):
+        device.caffeine_mode("on")

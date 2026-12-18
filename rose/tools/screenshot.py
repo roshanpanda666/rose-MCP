@@ -360,9 +360,30 @@ def _ocr(img: PILImage, max_chars: int, remote: bool = False) -> str:
     return text
 
 
+_SPACES = re.compile(r"[ \t]{2,}")
+
+
+def clean_ocr(text: str) -> str:
+    """Drop OCR noise lines that cost tokens and say nothing: single characters, lines of mostly symbols with no
+    digit (borders and icons read as "| = —", "@ © ~"), the same line again right after itself; squeeze runs of
+    spaces. Short numbers ("5%", "€9") stay."""
+    out: list[str] = []
+    for line in text.splitlines():
+        line = _SPACES.sub(" ", line.strip())
+        alnum = sum(ch.isalnum() for ch in line)
+        if len(line) < 2 or not alnum:
+            continue
+        if alnum < 0.4 * len(line.replace(" ", "")) and not any(ch.isdigit() for ch in line):
+            continue
+        if out and out[-1] == line:
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def _ocr_uncached(img: PILImage, max_chars: int, remote: bool = False) -> str:
     if remote:
-        text = _ocr_remote(img)
+        text = clean_ocr(_ocr_remote(img))
         if len(text) > max_chars:
             text = text[:max_chars] + "\n…(more text on screen)"
         return "Visible text (enhanced OCR for a remote desktop, may contain errors):\n" + (text or "(none detected)")
@@ -374,7 +395,7 @@ def _ocr_uncached(img: PILImage, max_chars: int, remote: bool = False) -> str:
     gray.save(buf, format="PNG", compress_level=1)
     ocr = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "3", "-l", "eng"], input=buf.getvalue(),
                          capture_output=True, timeout=30).stdout.decode(errors="replace")
-    text = "\n".join(line.strip() for line in ocr.splitlines() if len(line.strip()) > 1)
+    text = clean_ocr(ocr)
     if len(text) > max_chars:
         text = text[:max_chars] + "\n…(more text on screen)"
     return "Visible text (OCR, may contain errors):\n" + (text or "(none detected)")
@@ -454,9 +475,16 @@ def screen_frame(monitor: int | None = None, max_side: int = 1280, quality: int 
 
     from rose.config import load_config
 
-    cfg = load_config()  # floors: the phone app asks for small, soft frames; the server sharpens them
-    max_side = max(320, min(max(int(max_side), int(cfg.get("live_view_min_side", 1920))), 1920))
-    quality = max(30, min(max(int(quality), int(cfg.get("live_view_min_quality", 75))), 90))
+    from rose import output
+
+    cfg = load_config()
+    if output.full_images():  # floors: the phone app asks for small, soft frames; the server sharpens them
+        max_side = max(320, min(max(int(max_side), int(cfg.get("live_view_min_side", 1920))), 1920))
+        quality = max(30, min(max(int(quality), int(cfg.get("live_view_min_quality", 75))), 90))
+    else:  # a model reads it: image tokens grow with area, so no floor and at most model_frame_side
+        cap = int(cfg.get("model_frame_side", 768) or 1920)
+        max_side = max(320, min(int(max_side), cap, 1920))
+        quality = max(30, min(int(quality), 90))
     img = _grab_x11()
     if img is None:  # Wayland / no XCB: fall back to a regular capture
         img = _open(take_screenshot())

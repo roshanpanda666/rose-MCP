@@ -89,7 +89,7 @@ STREAM_TICKET_MAX = 30 * 60  # a live view approved once can't outlive this (or 
 NOTIFY_COALESCE = 10.0
 
 DEFAULT_FRESH = ["phone_call", "phone_message", "phone_call_control", "webcam_capture", "webcam_live_stream",
-                 "phone_photo", "phone_mic_record", "mic_live_start", "phone_camera_live_stream"]
+                 "phone_photo", "phone_selfie", "phone_mic_record", "mic_live_start", "phone_camera_live_stream"]
 # Never gated: reading an approval's status, and switching a live feed OFF (only ever reduces access).
 ALWAYS_ALLOWED = {"check_approval", "webcam_live_stop", "screen_live_stop", "mic_live_stop", "jarvis_stop",
                   "phone_camera_live_stop"}

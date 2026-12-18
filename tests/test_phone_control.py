@@ -382,3 +382,17 @@ def test_flashlight_sos_plays_one_pattern(qs, monkeypatch):
     assert kw["timeout"] > sum(ms) / 1000  # adb must outlast the ~15 s pattern
     assert any(C.TORCH_KILL in c for c in calls)
 
+
+
+def test_display_text(ph):
+    import base64
+    calls, _ = ph
+    with pytest.raises(ToolError):
+        C.phone_display("  ")
+    with pytest.raises(ToolError, match="colour"):
+        C.phone_display("hi", color="red;}<script>")
+    assert "Hello <b>" in C.phone_display("Hello <b>")
+    a = calls[-1]
+    assert a[:3] == ("am", "start", "-n") and "chrome" in a[3]
+    page = base64.b64decode(a[-1].split(",", 1)[1]).decode()
+    assert "Hello &lt;b&gt;" in page and "<b>" not in page

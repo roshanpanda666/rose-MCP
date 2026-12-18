@@ -1,5 +1,5 @@
 """Phone device controls over ADB: volume, media, quick settings, status, screen, notifications, calls in
-progress, alarms/timers, URLs and scrolling. Add-on to rose/tools/phone.py and phone_actions.py (those stay
+progress, alarms/timers, URLs, showing text and scrolling. Add-on to rose/tools/phone.py and phone_actions.py (those stay
 as they are); everything here uses Android's own shell commands, no pixel guessing:
 
 * volume: `cmd media_session volume --stream N --get/--set` (Android 10+), key events as a fallback;
@@ -643,6 +643,41 @@ def phone_open_url(url: str) -> str:
         raise ToolError("Give a full http(s):// link.")
     _run("am", "start", "-a", "android.intent.action.VIEW", "-d", u)
     return f"Opened {u[:120]} on the phone."
+
+
+DISPLAY_BROWSERS = ("com.android.chrome/com.google.android.apps.chrome.Main",
+                    "com.brave.browser/com.google.android.apps.chrome.Main")
+
+
+def phone_display(text: str, color: str = "#ff5c8a", background: str = "#111111") -> str:
+    """Show text big and centred on the phone screen (a full-screen page in Chrome). Use for 'display/show
+    <text> on my phone'. One ADB call; nothing is saved on the phone."""
+    import base64
+    import html
+
+    t = text.strip()
+    if not t:
+        raise ToolError("Give the text to show.")
+    if len(t) > 2000:
+        raise ToolError("Text is over 2000 characters; send a file with send_to_phone instead.")
+    for c in (color, background):
+        if not re.fullmatch(r"#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20}", c):
+            raise ToolError(f"Bad colour: {c!r} (use #rrggbb or a CSS name).")
+    size = "18vw" if len(t) <= 16 else "10vw" if len(t) <= 60 else "6vw"
+    body = html.escape(t).replace("\n", "<br>")
+    page = ("<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+            f"<title>ROSE</title></head><body style='margin:0;min-height:100vh;background:{background};display:flex;"
+            "align-items:center;justify-content:center'><h1 style='color:" + color + f";font:700 {size} system-ui,"
+            "sans-serif;text-align:center;overflow-wrap:anywhere;padding:4vw'>" + body + "</h1></body></html>")
+    url = "data:text/html;base64," + base64.b64encode(page.encode()).decode()
+    last = ""
+    for comp in DISPLAY_BROWSERS:
+        try:
+            _run("am", "start", "-n", comp, "-a", "android.intent.action.VIEW", "-d", url)
+            return f"Showing on the phone: {t[:80]}"
+        except ToolError as e:
+            last = str(e)
+    raise ToolError(f"Couldn't open Chrome or Brave on the phone. {last}")
 
 
 def _screen_size() -> tuple[int, int]:
