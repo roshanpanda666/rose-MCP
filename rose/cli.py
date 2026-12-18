@@ -12,7 +12,7 @@
     rose install-services      Install the systemd services (server + tunnel), replacing v2's rose-remote
     rose lockdown on|off      Emergency switch: make ROSE read-only for every client
     rose grant [end]          Show or end the "approved for an hour" window
-    rose fingerprint ...      Passkey approvals: register | register-app | test | enable | disable | status | list | remove | lost on|off
+    rose fingerprint ...      Passkey approvals: register | register-app | test | enable | disable | status | list | remove | end | lost on|off
     rose selftest [--full] [--phone]  Test every tool through the running server (--plan: coverage plan)
     rose profiles             Tool profiles and how many tools each client sees
     rose agenda setup|status  Calendar (iCal URL) + email (IMAP) for the Today view and today_overview
@@ -378,6 +378,31 @@ def cmd_radar(args) -> int:
     return 0
 
 
+def cmd_jarvis(args) -> int:
+    """`rose jarvis toggle` is what the Jarvis hotkey does: bind it to a desktop shortcut when the desktop
+    keeps the combo for itself. Starting from here counts as the user's own start (source "hotkey")."""
+    import json as _json
+
+    from rose import jarvis, jarvis_hotkey
+    try:
+        if args.action == "toggle":
+            print(jarvis_hotkey.toggle())
+        elif args.action == "start":
+            print(_json.dumps(jarvis.start("hotkey"), indent=1))
+        elif args.action == "stop":
+            print(jarvis.stop("stopped from the terminal"))
+        elif args.action == "conflicts":
+            combo = jarvis_hotkey.spec()
+            hits = jarvis_hotkey.desktop_conflicts(combo)
+            print(f"{combo or '(no hotkey)'}: " + ("taken by " + "; ".join(hits) if hits else "free"))
+        else:
+            print(_json.dumps(jarvis.status(), indent=1))
+    except Exception as e:
+        print(f"rose jarvis {args.action}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_phone_check(args) -> int:
     from rose import phonecheck
     return phonecheck.cli(args.steps or None, args.include_poweroff, args.report)
@@ -613,6 +638,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-ci", action="store_true", help="skip the GitHub Actions check")
     p.add_argument("--save", action="store_true", help="also save to ~/rose/reports/")
     p.set_defaults(fn=cmd_radar)
+    p = sub.add_parser("jarvis", help="Jarvis mode (live local screen text): status, start, stop, toggle, conflicts")
+    p.add_argument("action", nargs="?", default="status", choices=["status", "start", "stop", "toggle", "conflicts"])
+    p.set_defaults(fn=cmd_jarvis)
     p = sub.add_parser("phone-check", help="live checklist on the real phone (asks before anything noticeable)")
     p.add_argument("steps", nargs="*", help="only these steps (default: all but poweroff)")
     p.add_argument("--include-poweroff", action="store_true")

@@ -12,6 +12,7 @@ Settings are re-read on every call, so edits apply without a restart (except por
 from __future__ import annotations
 
 import copy
+import copy as _copy
 import json
 import os
 import threading
@@ -37,6 +38,8 @@ DEFAULT_CONFIG = {
     "input_enabled": True,
     "webcam_device": "",
     "webcam_live_quality": "medium",
+    "phone_camera_live_quality": "medium",
+    "phone_camera_auto_torch": True,
     "screen_live_quality": "medium",
     "bridge_path": "",
     "bridge_email_enabled": True,
@@ -55,11 +58,15 @@ DEFAULT_CONFIG = {
     "fingerprint_idle_minutes": 10,
     "fingerprint_app_session_minutes": 60,
     "fingerprint_trusted_clients": ["Phone app"],
+    "fingerprint_session_clients": ["Claude*"],
+    "fingerprint_session_minutes": 35,
+    "fingerprint_session_idle_minutes": 0,
     "fingerprint_trusted_when_locked": False,
     "fingerprint_trusted_reads_need_window": True,
     "fingerprint_trusted_changes_need_window": True,
     "fingerprint_fresh_tools": ["phone_call", "phone_message", "phone_call_control", "webcam_capture",
-                                "webcam_live_stream", "phone_photo", "phone_mic_record", "mic_live_start"],
+                                "webcam_live_stream", "phone_photo", "phone_mic_record", "mic_live_start",
+                                "phone_camera_live_stream"],
     "fingerprint_gate_local": False,
     "fingerprint_exempt_clients": [],
     "fingerprint_free_reads": True,
@@ -76,7 +83,11 @@ DEFAULT_CONFIG = {
     "alert_battery_percent": 15,
     "keep_screenshots_days": 7,
     "keep_logs_days": 30,
-    "max_output_chars": 12000,
+    "max_output_chars": 8000,
+    "close_window_instant": True,
+    "close_window_confirm_apps": ["gnome-terminal-server", "kitty", "alacritty", "konsole", "xterm", "tilix",
+                                  "terminator", "xfce4-terminal", "wezterm", "org.wezfurlong.wezterm", "ptyxis",
+                                  "kgx", "foot", "urxvt", "st"],
     "screenshot_preview_side": 1280,
     "large_output_chars": 4000,
     "disabled_tools": [],
@@ -144,11 +155,33 @@ DEFAULT_CONFIG = {
     "agent_browser_target": "brave",
     "agent_browser_binary": "",
     "host_os": "auto",
+    "jarvis_hotkey": "super+j",
+    "jarvis_stop_phrase": True,
+    "jarvis_barge_in": True,
+    "jarvis_barge_default": "resume",
+    "here_context": True,
+    "action_effects": True,
+    "diff_results": True,
+    "snap_enabled": False,
+    "snap_action": "jarvis",
+    "snap_count": 1,
+    "fast_commands": "jarvis",
 }
 
 _COMMENTS = {
     "claude_memory_capture": "Keep what you ask Claude Code and its replies in Rose's memory (conversations/<day>.md in the mind vault, secrets scrubbed), so Rose and every Claude session know what was already asked and decided",
     "claude_memory_context": "Hand Rose's matching memories (facts, people, recipes, earlier conversations) to Claude Code with every prompt, so it doesn't ask you again",
+    "jarvis_hotkey": 'Global hotkey that toggles Jarvis mode (live local screen text), e.g. "super+j"; "" or "off" = no hotkey. It can only start or stop Jarvis',
+    "jarvis_stop_phrase": 'While Jarvis mode is on, saying "Jarvis stop" stops it at once (offline Vosk; audio stays in memory). It can only stop',
+    "jarvis_barge_in": "While Jarvis runs a chain of clicks/typing, starting to talk pauses it; what you say resumes or cancels it",
+    "here_context": "While Jarvis mode runs, tool results (and Claude Code prompts) end with a [here] line: active window, focused field and caret, pointer and nearby text. Sensitive windows: hidden",
+    "action_effects": "Action tools (click, type, keys, window moves) end with an [after] line: active window, windows opened/closed, where the screen changed",
+    "diff_results": "A repeated read (same tool + args, within 90 s) returns only what changed since that client's last call",
+    "jarvis_barge_default": 'After talking over a chain, a short sound with no recognized word: "resume" (default) or "cancel". Only a real short stop command ("stop", "cancel", "wait", "hold on") cancels',
+    "snap_enabled": "Listen on the laptop mic for a finger snap or clap (audio stays in memory, never recorded) and run snap_action",
+    "snap_action": 'What a snap does: "jarvis" (toggle Jarvis mode), "window_minimize" or "window_maximize" (toggle the active window), "off". Never clicks or sends',
+    "snap_count": "1 = a single snap fires; 2 = a double snap (fewer false triggers)",
+    "fast_commands": 'Run simple voice commands (open app, focus window, click text, press keys, type, "Jarvis stop") locally without asking the model: "jarvis" (only while Jarvis mode is on), "always" or "off"',
     "host_os": 'Which OS ROSE runs on, so it picks the right system commands: "auto" (detect), "linux", "windows" or "macos"',
     "default_profile": 'Tool profile for clients not listed in client_profiles: "full" (every tool), "dev", "phone" or "desktop" (see rose/profiles.py; `rose profiles` shows counts)',
     "client_profiles": 'Tool profile per client label (labels from `rose auth list`), e.g. "Phone app" = "phone"',
@@ -190,6 +223,8 @@ _COMMENTS = {
     "input_enabled": "Set false to turn off mouse and keyboard control",
     "webcam_device": 'Default camera for webcam_capture, e.g. "/dev/video0" ("" = first camera)',
     "webcam_live_quality": 'Webcam live view quality: "low" (640x480), "medium" (960x544) or "high" (1280x720)',
+    "phone_camera_live_quality": 'Phone camera live view: "low" (640 px, 10 fps), "medium" (960 px, 15 fps) or "high" (1280 px, 24 fps)',
+    "phone_camera_auto_torch": "Phone back camera: switch the flashlight on while ROSE takes a photo or streams live when the picture is dark (off again when done)",
     "screen_live_quality": 'Phone live screen video: "low" (1280 px, 8 fps), "medium" (1600 px, 10 fps) or "high" (1920 px, 15 fps)',
     "bridge_path": 'Bridge markdown file ("" = ~/rose/bridge/BRIDGE.md)',
     "oauth_redirect_hosts": "OAuth clients may only redirect back to these hosts",
@@ -208,6 +243,9 @@ _COMMENTS = {
     "fingerprint_change_window_minutes": "Fingerprint mode: after a fingerprint, that client may run tools that change something (typing, clicks, apps, files) for only this many minutes (1-60)",
     "fingerprint_idle_minutes": "Fingerprint mode: a fingerprint window ends after this many minutes with no calls from that client (1-60)",
     "fingerprint_app_session_minutes": "Fingerprint mode: one fingerprint in the trusted Rose apps (phone app) opens a session that covers every tool, calls, messages, camera and mic included, for this many minutes (1-60). It still ends after fingerprint_idle_minutes with no calls, in lost-phone mode or lockdown; a locked phone refuses calls but does not end it",
+    "fingerprint_session_clients": "Fingerprint mode: clients (globs, e.g. \"Claude*\" = every Claude connector / Claude Code over HTTP, whatever its OAuth id) where one fingerprint unlocks every tool for fingerprint_session_minutes, then the next call asks again. Lost-phone mode, lockdown and the rate limit still apply; a locked phone still refuses calls",
+    "fingerprint_session_minutes": "Fingerprint mode: how long one fingerprint unlocks every tool for a session client (Claude), 5-120 minutes",
+    "fingerprint_session_idle_minutes": "Fingerprint mode: end a Claude session early after this many minutes with no calls (0 = off: it runs its full length)",
     "fingerprint_trusted_clients": "Fingerprint mode: clients that skip the fingerprint for everyday tools (default the Rose apps, \"Phone app\"); fresh calls (calls, messages, camera, mic, code-running, confirm=true) still need one, and a locked phone or lost-phone mode still blocks them",
     "fingerprint_trusted_reads_need_window": "Fingerprint mode: the trusted Rose apps (widget, phone app) need a fingerprint before read-only tools too, then the read window covers them. Off = the apps read with no fingerprint while the phone is unlocked",
     "fingerprint_trusted_changes_need_window": "Fingerprint mode: the trusted Rose apps (widget, phone app) need a fingerprint before tools that change something, then the short change window covers them. Off = the apps change things with no fingerprint while the phone is unlocked",
@@ -232,6 +270,8 @@ _COMMENTS = {
     "keep_screenshots_days": "Delete screenshots and webcam photos older than this",
     "keep_logs_days": "Delete daily logs older than this",
     "screenshot_preview_side": "Longest side (px) of the screenshot image sent to the model: fewer px = fewer tokens (512-1568)",
+    "close_window_instant": "close_window runs at once (no confirm, no approval or fingerprint) when the window shows no sign of unsaved work; false = always confirm",
+    "close_window_confirm_apps": "Window classes close_window always confirms first (terminals: closing one stops what runs inside)",
     "max_output_chars": "Cap on the text a tool returns to the model (longer output is cut with a note; 0 = no cap)",
     "large_output_chars": "Log tool outputs bigger than this to ~/rose/logs/output-*.jsonl (see `rose tokens`)",
     "disabled_tools": 'Tools ROSE should not offer at all, e.g. ["webcam_capture", "lock_screen"]',
@@ -348,11 +388,12 @@ def _stamp(path: Path) -> tuple[int, int] | None:
     return st.st_mtime_ns, st.st_size
 
 
-def load_config() -> dict:
+def load_config(copy: bool = True) -> dict:
     """Current settings (defaults + config.toml + the tunnel's public URL).
 
     Called on every tool call, so the parsed result is cached and re-read only when config.toml or
-    runtime.json changes on disk. Returns a fresh copy: callers may modify it freely."""
+    runtime.json changes on disk. Returns a fresh copy: callers may modify it freely. copy=False returns the
+    shared cached dict without the deep copy (~0.2 ms): only for callers that never modify it (the guard)."""
     _ensure()
     key = (_stamp(CONFIG_PATH), _stamp(RUNTIME_PATH))
     with _cache_lock:
@@ -362,7 +403,7 @@ def load_config() -> dict:
             cfg = {**DEFAULT_CONFIG, **data}
             cfg["public_url"] = get_public_url()
             _cache.update(key=key, cfg=cfg)
-        return copy.deepcopy(_cache["cfg"])
+        return _copy.deepcopy(_cache["cfg"]) if copy else _cache["cfg"]
 
 
 def update_settings(changes: dict) -> None:

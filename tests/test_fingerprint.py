@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+import time
 
 import pytest
 from cryptography.hazmat.primitives import hashes
@@ -122,7 +123,9 @@ def fpmode(base, settings, monkeypatch):
     """Fingerprint mode on, one registered passkey, remote caller 'Claude (test)'."""
     authn, _ = _register(base)
     # read tier off: these tests drive the window mechanics with read tools (the read tier has its own tests)
-    settings(approval_mode="fingerprint", fingerprint_window_minutes=5, fingerprint_free_reads=False)
+    # session clients off: these tests drive plain windows with a "Claude (test)" caller (sessions have their own tests)
+    settings(approval_mode="fingerprint", fingerprint_window_minutes=5, fingerprint_free_reads=False,
+             fingerprint_session_clients=[])
     who = {"c": "Claude (test)"}
     monkeypatch.setattr(guard, "caller", lambda: who["c"])
     return {"authn": authn, "passphrase": base, "who": who}
@@ -921,3 +924,119 @@ def test_read_tier_config_can_gate_a_read(fpmode, settings, monkeypatch):
     monkeypatch.setattr(fp, "lock_state", lambda: "unlocked")
     calls, fn = _counter()
     assert guard.guarded("read_file", fn, read_only=True)("a.txt")["status"] == "approval_required" and calls == []
+
+
+# ---------------- close_window: instant when the window looks clean ----------------
+
+def _closer(calls):
+    def close_window(window: str = "", confirm: bool = False) -> str:
+        calls.append((window, confirm))
+        return "closed"
+    return close_window
+
+
+def test_clean_close_window_skips_fingerprint(fpmode, monkeypatch):
+    from rose.tools import apps
+    monkeypatch.setattr(apps, "close_is_clean", lambda w: w == "0x1")
+    calls = []
+    tool = guard.guarded("close_window", _closer(calls), read_only=False)
+    assert tool(window="0x1") == "closed" and calls == [("0x1", True)]
+    assert tool(window="0x1", confirm=True) == "closed"  # confirm=true on a clean window: still no approval
+    # unsaved (or unknown) window: normal confirm + fingerprint path
+    assert tool(window="0x2", confirm=True)["status"] == "approval_required"
+    assert len(calls) == 2
+
+
+def test_clean_close_window_still_blocked_when_lost_or_locked(fpmode, monkeypatch, phone):
+    from rose.tools import apps
+    monkeypatch.setattr(apps, "close_is_clean", lambda w: True)
+    calls = []
+    tool = guard.guarded("close_window", _closer(calls), read_only=False)
+    phone("locked")
+    with pytest.raises(ToolError):
+        tool(window="0x1")
+    phone("unlocked")
+    monkeypatch.setattr(fp, "lost_armed", lambda: True)
+    assert tool(window="0x1")["status"] == "approval_required"
+    assert calls == []
+
+
+# ---------------- Claude sessions: one fingerprint unlocks every tool for a set time ----------------
+
+def test_claude_session_one_fingerprint_covers_every_tool(fpmode, settings, monkeypatch):
+    settings(fingerprint_session_clients=["Claude*"], fingerprint_session_minutes=35)
+    fpmode["who"]["c"] = "Claude (9f00aa11)"  # a fresh OAuth client id: the glob still matches
+    first = guard.guarded("system_status", lambda: "ok", read_only=True)()
+    assert first["status"] == "approval_required" and "35 minutes" in first["action"]
+    _approve(fpmode["authn"], first["approval_id"])
+    assert guard.guarded("system_status", lambda: "ok", read_only=True)() == "ok"
+    # fresh calls (confirm=true, calls, code-running) are covered too: no second fingerprint
+    assert guard.guarded("phone_call", lambda: "called", read_only=False)() == "called"
+    assert guard.guarded("hand_to_claude", lambda task="t": "handed", read_only=False)() == "handed"
+
+    def keys(keys: str = "Return", confirm: bool = False) -> str:
+        return "pressed"
+    assert guard.guarded("press_keys", keys, read_only=False)(confirm=True) == "pressed"
+    # no idle cutoff by default; when the window expires, the next call asks again
+    real = time.time
+    monkeypatch.setattr(fp.time, "time", lambda: real() + 34 * 60)
+    assert guard.guarded("system_status", lambda: "ok", read_only=True)() == "ok"
+    monkeypatch.setattr(fp.time, "time", lambda: real() + 36 * 60)
+    assert guard.guarded("system_status", lambda: "ok", read_only=True)()["status"] == "approval_required"
+
+
+def test_claude_session_is_per_caller_and_other_clients_keep_windows(fpmode, settings):
+    settings(fingerprint_session_clients=["Claude*"])
+    fpmode["who"]["c"] = "Claude (aaaa)"
+    _approve(fpmode["authn"], guard.guarded("system_status", lambda: "ok", read_only=True)()["approval_id"])
+    fpmode["who"]["c"] = "Claude (bbbb)"  # another Claude client needs its own fingerprint
+    assert guard.guarded("system_status", lambda: "ok", read_only=True)()["status"] == "approval_required"
+    fpmode["who"]["c"] = "Other bot"  # not a session client: plain window, fresh calls still ask
+    _approve(fpmode["authn"], guard.guarded("system_status", lambda: "ok", read_only=True)()["approval_id"])
+    assert guard.guarded("phone_call", lambda: "called", read_only=False)()["status"] == "approval_required"
+
+
+def test_claude_session_ends_on_lockdown_and_lost_mode_and_blocks_when_locked(fpmode, settings, phone, monkeypatch):
+    settings(fingerprint_session_clients=["Claude*"])
+    fpmode["who"]["c"] = "Claude (cccc)"
+    read = guard.guarded("system_status", lambda: "ok", read_only=True)
+    _approve(fpmode["authn"], read()["approval_id"])
+    assert read() == "ok"
+    phone("locked")  # a locked phone refuses calls but keeps the session
+    with pytest.raises(ToolError):
+        read()
+    phone("unlocked")
+    assert read() == "ok"
+    guard.set_lockdown(True, "test")
+    try:
+        with pytest.raises(ToolError):
+            guard.guarded("press_keys", lambda keys="a": "x", read_only=False)()
+    finally:
+        guard.set_lockdown(False)
+    assert read()["status"] == "approval_required"  # lockdown ended the session
+    _approve(fpmode["authn"], read()["approval_id"])
+    fp.set_lost(True)
+    try:
+        assert read()["status"] == "approval_required"
+        assert fp.status()["windows"] == {}
+    finally:
+        fp.set_lost(False)
+
+
+def test_claude_session_idle_cutoff_optional(fpmode, settings, monkeypatch):
+    settings(fingerprint_session_clients=["Claude*"], fingerprint_session_minutes=35,
+             fingerprint_session_idle_minutes=5)
+    fpmode["who"]["c"] = "Claude (dddd)"
+    read = guard.guarded("system_status", lambda: "ok", read_only=True)
+    _approve(fpmode["authn"], read()["approval_id"])
+    real = time.time
+    monkeypatch.setattr(fp.time, "time", lambda: real() + 6 * 60)
+    assert read()["status"] == "approval_required"
+
+
+def test_claude_listed_as_trusted_still_gets_claude_session_length(fpmode, settings):
+    settings(fingerprint_session_clients=["Claude*"], fingerprint_trusted_clients=["Phone app", "Claude (eeee)"],
+             fingerprint_session_minutes=40, fingerprint_app_session_minutes=20)
+    assert fp.session_minutes("Claude (eeee)") == 40 and fp.session_idle_seconds("Claude (eeee)") == 0
+    assert fp.session_minutes("Phone app") == 20 and fp.session_idle_seconds("Phone app") > 0
+    assert not fp.session_client("Other bot") and not fp.session_client("?")

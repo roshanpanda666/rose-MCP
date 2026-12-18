@@ -257,6 +257,35 @@ def memory_context(prompt: str, env: dict | None = None, wait: float = CONTEXT_W
     return out[0] if out else ""
 
 
+def here_context(env: dict | None = None, wait: float = 1.5) -> str:
+    """While Jarvis mode runs (asked over its socket: this short-lived hook never starts or hosts it): the
+    [here] line (active window, focused field, caret, pointer, nearby text), so "this" needs no explanation.
+    "" when Jarvis is off, headless, the user turned it off (config here_context = false) or it is slow."""
+    if headless(env):
+        return ""
+    import threading
+    out: list[str] = []
+
+    def work():
+        try:
+            from rose import jarvis
+            from rose.config import load_config
+            if not load_config().get("here_context", True):
+                return
+            st = jarvis._ask("status", timeout=wait)
+            if not isinstance(st, dict) or not st.get("running") or st.get("paused"):
+                return
+            ctx = jarvis._ask("here", timeout=wait)
+            if isinstance(ctx, dict) and ctx:
+                out.append(jarvis.here_line(ctx))
+        except Exception:
+            pass
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(wait)
+    return out[0] if out else ""
+
+
 def hook_main(event: str, stdin=None) -> int:
     """Entry point for the hook command. Never fails. Writes stdout only for Rose's memory context
     (UserPromptSubmit: {"hookSpecificOutput": {"hookEventName", "additionalContext"}})."""
@@ -270,7 +299,13 @@ def hook_main(event: str, stdin=None) -> int:
         if p or exchange:
             _push_detached(p, exchange)
         if event == "UserPromptSubmit":
+            import threading
+            here: list[str] = []
+            th = threading.Thread(target=lambda: here.append(here_context()), daemon=True)
+            th.start()  # in parallel with the memory lookup: no added wait
             ctx = memory_context(str(payload.get("prompt") or ""))
+            th.join(2.0)
+            ctx = "\n".join(x for x in (here[0] if here else "", ctx) if x)
             if ctx:
                 sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                                     "additionalContext": ctx}}))

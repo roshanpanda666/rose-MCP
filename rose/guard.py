@@ -41,7 +41,7 @@ APPROVE_PATH = "/rose/approve"
 RATE_LIMIT = (150, 60)  # max calls per remote caller per window (seconds)
 # Live views poll frames many times a second; they get their own, larger budget so they never use up the
 # caller's normal one (a live view left open would otherwise block the assistant's tool calls).
-LIVE_FRAME_TOOLS = {"webcam_live_frame", "screen_frame"}
+LIVE_FRAME_TOOLS = {"webcam_live_frame", "screen_frame", "phone_camera_live_frame"}
 LIVE_RATE_LIMIT = (900, 60)
 
 # Short on purpose: it rides on every outside-content result; the server instructions carry the full rule.
@@ -63,7 +63,8 @@ UNTRUSTED_TOOLS = {
     "phone_contacts", "phone_ui_list", "phone_notifications", "phone_status", "whatsapp_inbox", "whatsapp_memory",
     "today_overview", "failure_report",
     "clipboard_history", "screen_ocr", "find_on_screen", "screen_elements", "docker", "list_routines",
-    "list_triggers", "phone_get_files", "check_approval", "undo_history", "recording_list",
+    "list_triggers", "phone_get_files", "check_approval", "undo_history", "recording_list", "jarvis_look",
+    "phone_camera_live_stream", "phone_camera_live_frame",
 }
 
 # Mouse/keyboard control from a remote client needs approval, because a click can press "Send"
@@ -88,7 +89,12 @@ NO_GRANT_TOOLS = {"hand_to_claude", "project_run", "docker", "git_commit", "writ
                   "copy_file", "trash_file", "unzip_file", "new_project", "run_routine", "save_routine",
                   "schedule_add", "send_to_phone", "forge_run", "forge_send", "phone_call", "phone_message",
                   "phone_call_control", "phone_power", "power_control", "stop_process", "wifi_connect",
-                  "memory_forget", "agent_browser_open", "agent_browser_fill", "phone_open_url"}
+                  "memory_forget", "agent_browser_open", "agent_browser_fill", "phone_open_url",
+                  # Jarvis mode watches the screen continuously: every start is its own decision
+                  "jarvis_start"}
+
+# run_command built-in presets that stop processes: each call needs its own approval (remote clients).
+FRESH_PRESETS = {"docker-stop-all", "docker-desktop-stop"}
 
 # Read-only by annotation, but they send text to outside services: blocked in lockdown like any write.
 OPEN_WORLD_READS = {"freellm_ask", "freellm_web_search", "today_overview", "github_my_prs", "github_pr_status",
@@ -108,14 +114,50 @@ def _url_carries_data(url: Any) -> bool:
 def needs_fresh(name: str, kwargs: dict) -> bool:
     """True when a call must get its own approval even inside a grant or fingerprint window."""
     return (name in NO_GRANT_TOOLS or name in ALWAYS_APPROVE or bool(kwargs.get("confirm"))
-            or (name == "open_url" and _url_carries_data(kwargs.get("url", ""))))
+            or (name == "open_url" and _url_carries_data(kwargs.get("url", "")))
+            # built-in presets that stop things keep the same rule as docker(action='stop')
+            or (name == "run_command" and str(kwargs.get("name", "")) in FRESH_PRESETS))
 # Approving once opens a time-limited grant for that client (approval_grant_minutes, default 60):
 # until it expires, that client's actions don't ask again. Other clients still need their own approval.
 GRANT_FILE = ROSE_HOME / "approval_grant.json"
 # Always approval-gated for remote clients, whatever approval_required_tools says (camera access).
 ALWAYS_APPROVE = {"webcam_capture", "webcam_live_frame", "webcam_live_stream", "mic_live_start", "motion_watch_start",
                   # the phone's camera, microphone and whereabouts
-                  "phone_location", "phone_photo", "phone_mic_record", "phone_lost_mode"}
+                  "phone_location", "phone_photo", "phone_mic_record", "phone_lost_mode",
+                  "phone_camera_live_stream", "phone_camera_live_frame",
+                  # continuous screen watching (Jarvis mode): only the user starts it, out of band for remotes
+                  "jarvis_start"}
+
+# Run with no approval (fingerprint or passphrase) when the target shows no sign of unsaved work.
+INSTANT_WHEN_CLEAN = {"close_window"}
+
+
+def _instant_ok(name: str, fn: Callable, args: tuple, kwargs: dict) -> bool:
+    """True when this INSTANT_WHEN_CLEAN call targets exactly one clean window (any doubt = False)."""
+    if lost_mode_armed():
+        return False
+    try:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs).arguments
+        from rose.tools import apps
+        return apps.close_is_clean(str(bound.get("window") or ""))
+    except Exception:
+        return False
+
+
+def lost_mode_armed() -> bool:
+    """Lost-phone mode, or (fingerprint mode) a locked phone: every call stays gated, clean closes included."""
+    try:
+        from rose import fingerprint
+        if fingerprint.lost_armed():
+            return True
+        return (load_config(copy=False).get("approval_mode") == "fingerprint"
+                and fingerprint.lock_state() == "locked")
+    except Exception:
+        return True
+
+
+# Allowed even in lockdown: they only stop or report, never act.
+LOCKDOWN_SAFE = {"check_approval", "jarvis_stop"}
 
 # Typical prompt-injection phrasing. A hit is a warning sign, not proof (and a miss proves nothing).
 INJECTION_PATTERNS = [
@@ -431,7 +473,7 @@ def guarded(name: str, fn: Callable, read_only: bool) -> Callable:
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         who = caller()
-        if lockdown() and (not read_only or name in OPEN_WORLD_READS) and name != "check_approval":
+        if lockdown() and (not read_only or name in OPEN_WORLD_READS) and name not in LOCKDOWN_SAFE:
             raise ToolError("ROSE is in LOCKDOWN (read-only). The user must turn it off on the laptop: "
                             "`rose lockdown off` or the dashboard.")
         if is_remote(who):  # runaway-loop brake for remote clients (local Claude Code has its own limits)
@@ -447,7 +489,13 @@ def guarded(name: str, fn: Callable, read_only: bool) -> Callable:
                     raise ToolError("Too many ROSE calls in the last minute (runaway-loop protection). "
                                     "Wait a minute, and avoid polling in tight loops.")
                 q.append(now)
-        cfg = load_config()
+        if name in INSTANT_WHEN_CLEAN and _instant_ok(name, fn, args, kwargs):
+            # Closing a window with no sign of unsaved work loses nothing (the app still shows its own save
+            # prompt): no approval link, no fingerprint. Lockdown and the rate limit above still apply, and a
+            # window that looks unsaved (or a terminal) goes through the normal confirm + approval path below.
+            _log({"event": "allowed_clean_close", "tool": name, "caller": who})
+            return fn(*args, **({**kwargs, "confirm": True} if has_confirm else kwargs))
+        cfg = load_config(copy=False)  # read-only here: skip the per-call deep copy
         mode = cfg.get("approval_mode", "passphrase")
         if mode not in ("passphrase", "chat", "fingerprint"):
             mode = "passphrase"  # unknown/typo values fail closed (they used to switch approvals off)

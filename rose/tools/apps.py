@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import configparser
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -237,13 +238,58 @@ def focus_window(window: str) -> str:
         d.close()
 
 
+# Title markers editors use for unsaved changes: "*notes.txt - gedit", "● app.py - VS Code", "file [+] - VIM",
+# "Untitled (modified)", "... - unsaved". Matched on the window title only, so it is a hint, not proof.
+_UNSAVED_TITLE = re.compile(r"^\s*[*●•]|\s\*\s|\*\s*[-–—|]|\*$|\[\+\]|\((modified|unsaved|changed)\)|\bunsaved\b",
+                            re.IGNORECASE)
+
+
+def unsaved_reason(win: dict) -> str | None:
+    """Why closing `win` might lose work (title says unsaved, or it's a terminal), or None if it looks clean."""
+    from rose.config import DEFAULT_CONFIG, load_config
+
+    title = win.get("title") or ""
+    if _UNSAVED_TITLE.search(title):
+        return "its title shows unsaved changes"
+    apps_ = load_config(copy=False).get("close_window_confirm_apps", DEFAULT_CONFIG["close_window_confirm_apps"]) or []
+    if (win.get("app") or "").lower() in {a.lower() for a in apps_}:
+        return "it is a terminal (closing it stops what runs inside)"
+    return None
+
+
+def close_is_clean(window: str) -> bool:
+    """True when `window` names exactly one window that shows no sign of unsaved work, so it can close with no
+    confirm or approval (config close_window_instant, default on). Any doubt (no match, several, X error) = False."""
+    from rose.config import load_config
+
+    if not window or not load_config(copy=False).get("close_window_instant", True):
+        return False
+    try:
+        d, _, _ = _x()
+    except Exception:
+        return False
+    try:
+        return unsaved_reason(_find(d, str(window))) is None
+    except Exception:
+        return False
+    finally:
+        d.close()
+
+
 def close_window(window: str, confirm: bool = False) -> str:
-    """Ask a window to close (app may prompt to save). Needs confirm=true."""
+    """Close a window (id from list_windows or title part). Instant when it looks clean; if its title shows
+    unsaved changes or it's a terminal, needs confirm=true (ask the user first)."""
+    from rose.config import load_config
+
     d, X, protocol = _x()
     try:
         target = _find(d, window)
-        if not confirm:
-            raise ToolError(f"This would close '{target['title']}' ({target['id']}). Call again with confirm=true.")
+        reason = unsaved_reason(target)
+        if not load_config(copy=False).get("close_window_instant", True):
+            reason = reason or "instant close is off (close_window_instant=false)"
+        if reason and not confirm:
+            raise ToolError(f"'{target['title']}' ({target['id']}) may have unsaved work: {reason}. "
+                            "Ask the user, then call again with confirm=true.")
         wobj = d.create_resource_object("window", int(target["id"], 16))
         _send(d, X, protocol, wobj, "_NET_CLOSE_WINDOW", [X.CurrentTime, 2])
         return f"Asked '{target['title']}' to close."
@@ -264,8 +310,8 @@ def target_rect(win: dict, mons: list[dict], monitor: int | None, x: int | None,
     w = max(100, width or win["width"])
     h = max(100, height or win["height"])
     if monitor is None:
-        if x is None and y is None:
-            raise ToolError("Give monitor=<index> (see list_monitors) or x/y in screen pixels.")
+        if x is None and y is None and not (width or height):
+            raise ToolError("Give monitor=<index> (see list_monitors), x/y in screen pixels, or width/height.")
         return (win["x"] if x is None else x), (win["y"] if y is None else y), w, h
     by_index = {m["index"]: m for m in mons}
     if monitor not in by_index:
@@ -327,6 +373,30 @@ def move_window(window: str, monitor: int | None = None, x: int | None = None, y
         return f"Asked to move '{target['title'][:60]}' to {where}."
     return (f"Moved '{target['title'][:60]}' to {where}: now at ({now['x']}, {now['y']}) "
             f"{now['width']}x{now['height']}.")
+
+
+def _window_or_active(window: str) -> str:
+    """`window` as given, or the active window's id when empty ("minimize this")."""
+    if window.strip():
+        return window
+    act = active_window()
+    if not act:
+        raise ToolError("No window given and the active window can't be determined.")
+    return act["id"]
+
+
+def minimize_window(window: str = "") -> str:
+    """Minimize a window (id or title part; empty = the active one)."""
+    return arrange_window(_window_or_active(window), "minimize")
+
+
+def resize_window(window: str = "", width: int = 0, height: int = 0) -> str:
+    """Resize a window in place (id or title part; empty = the active one): width/height in screen px
+    (0 = keep). Use move_window to also move it, arrange_window for halves/maximize."""
+    if width < 0 or height < 0 or (not width and not height):
+        raise ToolError("Give width and/or height in screen pixels (e.g. width=1200, height=800).")
+    win = _window_or_active(window)
+    return move_window(win, width=width or None, height=height or None, maximize=False)
 
 
 # ---------- layouts and workspaces ----------

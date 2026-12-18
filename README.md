@@ -26,8 +26,8 @@ ROSE Desktop's system commands (open, play sound, record the mic, services, logs
 | Clipboard | `clipboard_read`, `clipboard_write` (`xclip` on X11, `wl-clipboard` on Wayland), `clipboard_history` (rose-watch keeps the last 50 text clips in `~/rose/clipboard_history.json`, mode 600; clips that look like passwords, keys or tokens, or that a password manager marks secret, are skipped; config `clipboard_history`) |
 | Screen (fallback) | `take_screenshot` (full PNG saved to `~/rose/screenshots/`, plus a downscaled preview of the active window's monitor by default; `area=active_window\|monitor\|desktop`, `monitor=` picks one screen), `list_monitors` |
 | Notifications | `send_notification` |
-| Screen text | `screen_ocr` (OCR of the active window, a monitor, the desktop or a named window; copies the text to the clipboard) |
-| Apps & windows | `list_apps`, `open_app` (installed desktop apps only, no arguments), `open_url` (http/https only), `list_windows`, `focus_window`, `move_window` (to another monitor or x/y, keeps or sets maximized), `close_window` (polite close, needs `confirm`) |
+| Screen text | `screen_ocr` (OCR of the active window, a monitor, the desktop or a named window; `copy=true` also puts the text on the clipboard) |
+| Apps & windows | `list_apps`, `open_app` (installed desktop apps only, no arguments), `open_url` (http/https only), `list_windows` (id, app, title; `detail=true` adds pid and geometry), `focus_window`, `move_window` (to another monitor or x/y, keeps or sets maximized), `close_window` (polite close: instant, with no approval, when the window looks clean; `confirm` plus approval when its title shows unsaved changes or it's a terminal; `close_window_instant=false` turns this off) |
 | Mouse & keyboard | `mouse_click`, `scroll`, `type_text`, `press_keys` (both take an optional `window=` to focus-verify first), `mouse_position` |
 | Webcam | `list_cameras`, `webcam_capture` (saved to `~/rose/webcam/`; shows a desktop notification on every capture), `webcam_live_frame` / `webcam_live_stream` / `webcam_live_stop` (live view: `webcam_live_frame` polls one atomically overwritten frame, 4-8 fps by `webcam_live_quality`, long-polls with `after`, stops 60 s after the last request; `webcam_live_stream` serves 10-20 fps MJPEG to one viewer on 127.0.0.1:8797 for the phone app to relay, ends when the viewer leaves; both use the camera's MJPEG mode when it has one and always need approval from remote clients) |
 | Motion watch | `motion_watch_start` (webcam scene-change detector at 2 fps, sensitivity low/medium/high, stops by itself after `hours` (max 24); always needs approval from remote clients; critical desktop notification), `motion_events` (new motion since a byte offset plus the latest motion frame; frames go only to the client that started the watch), `motion_watch_stop` (deletes frames and log). The live view and `webcam_capture` share the camera during a watch. |
@@ -38,13 +38,14 @@ ROSE Desktop's system commands (open, play sound, record the mic, services, logs
 | Dev+ | `new_project` (folder in `~/0x/projects` or `~/0x/work`, `git init`, README, `.gitignore` per kind, opens VS Code), `git_branch` (list, create, switch; refuses to switch with uncommitted changes; never pushes), `docker` (ps, logs, start; stop/restart need `confirm`) |
 | System | `system_status` (CPU, RAM, disk, battery, top processes) |
 | Device (by command) | `media_control` (play, pause, next and so on, for any MPRIS player), `audio_devices`, `set_audio_device`, `set_mic_muted`, `bluetooth_devices`, `bluetooth_connect`, `wifi_networks`, `wifi_connect` (saved networks only; needs `confirm`; switches back if there's no internet after 90 s), `speak`, `open_path`, `stop_process` (SIGTERM; needs `confirm`; protected processes are refused) |
-| Command presets | `list_commands` and `run_command(name)` run the fixed commands under `[commands]` in `config.toml`. There's no shell and no arguments. |
+| Command presets | `list_commands` and `run_command(name)` run the fixed commands under `[commands]` in `config.toml`, plus built-ins `docker-ps`, `docker-stop-all`, `docker-desktop-stop` and `docker-desktop-start` (yours win on a name clash; the stop presets need approval for remote clients, like `docker` stop). There's no shell and no arguments. |
 | Quick settings | `quick_settings`, `set_quick_setting(setting, value)` for Wi-Fi, Bluetooth, Airplane mode, Power mode, Night Light, Dark Style, Do Not Disturb, Caffeine, volume, mute and brightness, plus `lock_screen`. Wi-Fi off and Airplane on need `confirm` and undo themselves automatically (default 2 min) through a systemd timer, because they cut ROSE's own connection. |
 | FreeLLMAPI | `freellm_ask`, `freellm_web_search`, `freellm_info(kind)` (health, models, providers, usage, quota, routing, cache), `freellm_set_routing`, `freellm_clear_cache` (needs `confirm`). They forward to the local FreeLLMAPI router on `127.0.0.1:3001`, which stays off the internet; see below. |
 | Layouts | `arrange_window` (left/right/top/bottom halves, quarters, center, maximize, restore, minimize), `tile_windows` (two windows side by side), `workspace` (list, switch, move a window; numbered from 1) |
 | Live view | `screen_frame`: a JPEG of a monitor with its coordinate mapping. No file is saved and no OCR runs, which makes it cheap enough for a 1-frame-per-second live view (used by the phone app) |
 | Power | `power_control` (sleep, restart, shutdown, logout, cancel). Needs `confirm`, runs after a delay (default 15 s) through a systemd timer, and can be cancelled |
 | Phone (ADB) | `phone_devices`, `phone_connect` (wireless debugging, with optional pairing), `phone_screenshot`, `phone_open_app`, `phone_tap`, `phone_swipe`, `phone_type`, `phone_key`, `send_to_phone` (to the phone's Download/rose), `phone_get_files` (newest camera photos, screenshots or downloads to `~/Downloads/phone`). From remote clients, every action that changes the phone needs approval, like the laptop's mouse |
+| Phone camera live | `phone_camera_live_stream` (back or front camera over ADB, Wi-Fi or Tailscale: scrcpy-server H.264 decoded to JPEG, ~70 ms decode lag, 10-24 fps by `phone_camera_live_quality`; returns the first frame, serves MJPEG for the phone app on 127.0.0.1:8799 behind a per-session token; always needs a fresh approval/fingerprint from remote clients), `phone_camera_live_frame` (newest frame, long-polls with `after=seq`; only for the client whose stream start was approved), `phone_camera_live_stop` (never gated). Nothing is saved. Stops ~5 s after the last viewer leaves, 60 s after the last frame request, or after 30 min. Android shows its green camera dot. `phone_camera_auto_torch` (default on): a dark back-camera scene turns the flashlight on for the live view and re-takes a dark `phone_photo` with it; it goes off when the camera closes. `phone_photo` reuses the live frame while the live view runs. |
 | Recorder | `recording_start` (mic, optionally plus system audio; needs `confirm`; shows a desktop notification), `recording_stop`, `recording_status`, `recording_list`. Files go to `~/rose/recordings/` (0700); ffmpeg runs as the `rose-recording` user service, so it survives `rose reload` |
 
 ROSE is **tree-first**: observe through the accessibility tree (`ui_list`, `ui_read`) or the browser DOM (`browser_read`), act by name (`ui_click`, `ui_fill`, `browser_click`, `browser_fill`), then read back to confirm. Screenshots are the fallback for apps with no tree (canvas, games, remote desktops, video), for read-back failures the tree can't explain, and for visual questions. `observation_stats` reports tree calls vs screenshots per caller and per task (bursts of GUI calls), so you can watch the screenshot rate.
@@ -125,6 +126,71 @@ On ngrok's free plan, the browser shows a "You are about to visit…" page once 
 - **`browser_*`** control **ROSE's own browser**: Brave with a separate profile in `~/.config/rose-browser`, driven over DevTools on 127.0.0.1. Chromium refuses DevTools control of your main profile, and keeping ROSE's logins separate is safer anyway. Log in there once to the sites ROSE should use. There's deliberately no "run JavaScript" tool, and Enter needs `confirm`.
 - From remote clients, clicks, fills and key presses through `ui_*` and `browser_*` are approval-gated like the mouse (see the approval window below).
 
+## Jarvis mode (live screen text)
+
+Jarvis mode is a local screen watcher in `rose/jarvis.py`. It is off by default. The idea is ported from [Open Skydive](https://github.com/Valen-Team/open-skydive) (Apache-2.0); no code was copied. While it runs, Claude reads the screen as plain text from memory instead of paying for screenshots and OCR on every step.
+
+**Starting and stopping**
+
+- **Tools:** `jarvis_start(monitor?)`, `jarvis_stop()`, `jarvis_status()` and `jarvis_look(query?)`. `jarvis_look` returns the cached text straight from memory: each box has its `text` and `sx`/`sy` (screen pixels); `detail=true` adds `x`/`y`/`width`/`height` (0-1000). It takes no screenshot, sends no image and never waits. The output is capped (80 boxes, about 3000 characters by default).
+- **Hotkey:** `super+j` (config `jarvis_hotkey`) toggles Jarvis: start, then stop. It reuses the X11 grab in `rose/hotkey.py`. You can change it in the dashboard's Jarvis card, which also warns when GNOME already uses the combo (`rose jarvis conflicts` checks from the terminal). If the desktop keeps the combo, bind a desktop shortcut to `rose jarvis toggle`, which does the same.
+- **Snap or clap:** off by default (`snap_enabled`). A finger snap or clap heard on the laptop mic runs `snap_action`: `jarvis` (toggle Jarvis), `window_minimize` (minimize the active window; the next snap brings it back) or `window_maximize`. `snap_count = 2` asks for a double snap. A one-second debounce makes one snap fire exactly once. The detector (`rose/snap.py`) only fires on short, bright transients, so desk thumps and speech don't count.
+- **"Jarvis stop":** saying it stops Jarvis at once, even while it is paused (offline Vosk, `jarvis_stop_phrase`). The phrase can only stop: it never starts anything or acts.
+- **Dashboard:** the Overview tab has a Jarvis card. It shows the mode (Off, Running, or Paused with the reason) and live status every 2 s, has Start and Stop buttons, and has the shortcut field.
+- **CLI:** `rose jarvis status|start|stop|toggle|conflicts`.
+- **Only the user starts it:** the start sources are your chat (`jarvis_start`), the hotkey, a snap and the dashboard's Start button. Routines, schedules, triggers and config can't start it. From a remote client, every `jarvis_start` needs its own approval; an earlier approval grant never covers it. `jarvis_stop` works even in lockdown.
+
+**How it watches**
+
+- It grabs the screen through XCB (about 20 ms). It polls every 100 ms while the picture changes, then backs off x2 up to 800 ms while the screen is still. A frame counts as changed when enough pixels of a downscaled, quantized thumbnail differ (about 3 ms to build, 0.3 ms to compare). The outer 8% of each edge is ignored, so clocks and panels don't count.
+- **Tree first:** after a change, it reads the active window's accessibility tree (exact boxes, about 100-400 ms). OCR runs only when that app's tree exposes no text, and then only on the active window. Apps without tree text are remembered for 15 s, so they skip the tree walk.
+- **OCR:** psm 11 and psm 3 run in parallel in persistent in-process libtesseract workers (`rose/ocr_worker.py`), with no process start and no model reload per call. The CLI is the fallback. `OMP_THREAD_LIMIT=1`, merged, capped at 160 boxes and cached by frame digest for 3.5 s. Areas narrower than 900 px are read at 2x; on full windows 1x reads the same text about 35% faster.
+- **One watcher for every ROSE process:** the `rose serve` service hosts it. Claude Code (stdio), the dashboard and the voice face reach it over `~/rose/run/jarvis.sock` (0600, same user only, checked with `SO_PEERCRED`). If that service isn't running, the first process that starts Jarvis hosts it. The host also runs the mic listener (`rose/jarvis_ears.py`) and the hotkey.
+
+**Clicking**
+
+- While Jarvis is on, `find_on_screen` and `click_on_screen` use the live boxes first (tree boxes, then OCR boxes), then fall back to the usual tree-then-OCR path.
+- Before every click aimed by OCR (not an exact tree box), ROSE does three checks. It flashes a red ring at the target (a shaped, click-through X11 window). It re-locates the text: Jarvis's newest frame, or a fresh OCR of a small crop. If the text moved more than about 2 px, or is gone, the click is cancelled. It also checks two frames taken around the ring: the target area must be stable (not moving or covered by a popup) and textured (not blank).
+- After the click, a downscaled before/after comparison reports one of three outcomes: the clicked control changed, the page changed, or nothing visibly changed (so the click may not have worked). ROSE never retries by itself; the model decides, and destructive steps keep their confirm rules.
+
+**Barge-in**
+
+While Jarvis runs a chain of actions (clicks, typing, keys), every action first passes a checkpoint. When you start talking (about 50 ms of voice; re-armed after about 200 ms of quiet), the chain pauses at once. Then what you say decides:
+
+- "stop", "wait", "cancel" or "no" cancels the rest of the chain.
+- "continue" or "go ahead" resumes it.
+- A cough resumes it.
+- Other words follow `jarvis_barge_default` (`cancel` unless you change it).
+- "Jarvis stop" stops Jarvis.
+
+Voice onset can only pause. It never starts a task or acts.
+
+**Privacy**
+
+- Only the latest frame's text is kept, and only in memory. Frames, OCR text and mic audio are never written to disk or logged; the call log keeps only the size of `jarvis_look` results.
+- The watcher pauses and forgets the text while any of these is true: ROSE lockdown or lost-phone mode is on; the phone is locked; the laptop session is locked; or any open window title looks like a password manager, banking page or lock screen.
+- It stops by itself after 10 minutes with no screen change and no reads.
+- **Session grant (fingerprint mode):** a running session counts as one approval for reading its cache. `jarvis_look` and `jarvis_status` need no further fingerprint until Jarvis stops; the check is cached for 1 s. A locked phone or lost-phone mode still refuses. Clicks and typing keep their own approvals.
+
+## Speed: Jarvis, typing and multi-step UI work
+
+Baseline from real calls in `~/rose/logs` (2026-12-03 to 12-16): `take_screenshot` p50 287 ms, `screen_ocr` 1314 ms, `click_on_screen` 1041 ms, `type_text` 1530 ms, model round trip between calls 2.0 s (p90 17 s), and a look-to-click loop of 8.0 s p50.
+
+| Step (ROSE side, this laptop, 3840x1080) | Before | After |
+|---|---|---|
+| Read the screen as text | 2092 ms (`take_screenshot`, grab + OCR) | 0.0 ms (`jarvis_look`, cache) |
+| Find a text target | 445 ms (tree walk, OCR fallback) | 4.8 ms (cache) |
+| Look + find | 2338 ms | 4.8 ms (about 490x) |
+| Guard overhead per tool call | 400 µs | 208 µs (no per-call config deep copy) |
+| Jarvis session-grant check | n/a | 0.2 µs (cached) |
+
+`uv run python scripts/bench_jarvis.py [--word File] [--logs]` prints these numbers on your machine. It is read-only: it never clicks or types and doesn't touch the clipboard.
+
+- **`type_text`:** text over 20 characters is pasted. ROSE sets the clipboard, presses ctrl+v (ctrl+shift+v in terminals), then puts your previous clipboard text back. Pasting is near-instant and never drops letters; xdotool at 8 ms/key took about 1.2 s for 145 characters. Pasted text is marked so ROSE's clipboard history skips it (only a hash is kept, for 30 s). If the clipboard holds an image or files, ROSE types instead, so your copy isn't lost. Short text is typed with a 2 ms key delay. The newline/Enter confirm rule is unchanged.
+- **`run_steps(steps=[...])`:** up to 12 UI actions in one call, so one model round trip covers them all instead of one per step. Allowed: focus_window, click_on_screen, type_text, press_keys, mouse_click/move, scroll, ui_click/fill/read, open_app, find_on_screen, jarvis_look, and `{"wait": ms}`. Every step is validated first, then runs through its own tool's guard, approvals and confirm rules. It stops at the first failure or approval and returns per-step results.
+- **Local fast commands (`fast_commands`, default only while Jarvis is on):** in the voice face, offline Vosk transcribes the same audio as it streams. Simple commands then run without a model round trip: "open firefox", "focus code", "click Sign in", "press ctrl+l", "type ...", "Jarvis stop". A command runs locally only when it resolves to exactly one thing ROSE can see right now. Anything with words like send, delete, pay, submit, confirm or enter goes to the model. While you're still speaking, a "click X" target is located from partial speech and the preview ring shows early, so the click can go the moment you finish.
+- **Tool list:** `full` is 200 tools (about 15.6k tokens per request), `voice` 25 tools (about 2.1k), `desktop` 134 (about 9.8k). Lean clients should stay on the `voice` profile; it reaches `run_steps` and the Jarvis tools through `rose_tool`.
+
 ## Security model (prompt injection)
 
 No filter can reliably detect prompt injection. So ROSE assumes some will get through and makes sure it can't do damage without you (`rose/guard.py`):
@@ -132,6 +198,7 @@ No filter can reliably detect prompt injection. So ROSE assumes some will get th
 1. **Approval links for risky actions.** When a remote client calls any tool with `confirm=true`, ROSE does nothing yet. It saves the exact call and returns a one-time link to `/rose/approve`. The action runs only after you open the link and enter your passphrase. Links expire after 10 minutes and work once. The model never knows the passphrase, so it can't approve itself.
 2. **Mouse and keyboard need approval** from remote clients, because a click can press "Send" with no confirm step.
 3. **Webcam needs approval** from a remote client (`approval_required_tools`).
+   **Fingerprint mode: one fingerprint per Claude session.** With `approval_mode = "fingerprint"`, the first gated call from a Claude client (anything matching `fingerprint_session_clients`, default `Claude*`, whatever OAuth id it got) asks for your fingerprint once. That opens a session in which that client runs every tool, `confirm=true` and calls included, for `fingerprint_session_minutes` (default 35, 5-120). Then the next call asks again. `fingerprint_session_idle_minutes` (default 0 = off) can end it sooner. Lockdown, lost-phone mode and `rose fingerprint end` end it at once; a locked phone still refuses calls; the rate limit still applies. `rose fingerprint status` shows open sessions.
    **One approval covers an hour.** Approving any action opens a window (`approval_grant_minutes`, default 60; 0 = ask every time) in which *that same client* runs everything above without another link. Other clients still need their own approval. The model is still told to ask you in chat before any `confirm=true` action. `rose grant` shows the window, `rose grant end` closes it, and lockdown closes it too.
 4. **Outside content is labeled untrusted.** Results containing outside text (files, clipboard, bridge, Forge output with emails and documents, GitHub, window and media titles, the screen) carry a notice that the content is data, not instructions.
 5. **Injection tripwire.** Those results are also scanned for typical injection phrasing. A hit adds `_injection_warning` to the result, logs the event, and shows a desktop notification and a dashboard alert. It flags; it doesn't block.

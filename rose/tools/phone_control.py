@@ -4,19 +4,24 @@ as they are); everything here uses Android's own shell commands, no pixel guessi
 
 * volume: `cmd media_session volume --stream N --get/--set` (Android 10+), key events as a fallback;
 * settings: `cmd wifi`, `cmd bluetooth_manager`, `svc data`, `cmd connectivity airplane-mode`,
-  `cmd notification set_dnd`, `cmd location`, `cmd power set-mode` and `settings put` (brightness, rotation,
-  screen timeout); the flashlight has no shell command, so its quick-settings tile is tapped by label;
+  `cmd notification set_dnd`, `cmd location`, `cmd power set-mode`, `cmd uimode night` (dark mode),
+  `cmd audio set-ringer-mode` and `settings put` (brightness, rotation, screen timeout). The flashlight, hotspot
+  and NFC have no working shell command, so a small on-device helper (rose/assets/phone/rose-ctl.dex, run with
+  app_process as the shell user) calls the camera / tethering / NFC services directly; the flashlight falls back
+  to its quick-settings tile;
 * status: one `adb shell` round trip with dumpsys/settings reads.
 
-Anything that can cut the phone off from ROSE (Wi-Fi off, airplane on, mobile data off: wireless ADB runs
-over the network), dismiss notifications or answer/end a call is approval-worthy; the network ones need
+Anything that can cut the phone off from ROSE (Wi-Fi off, airplane on, mobile data off, hotspot on: wireless
+ADB runs over the network), dismiss notifications or answer/end a call is approval-worthy; the network ones need
 confirm=true.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
+from pathlib import Path
 from typing import Literal
 
 from rose.common import ToolError
@@ -47,11 +52,11 @@ def _vol_text(stream: str, cur: int, lo: int, hi: int) -> str:
     return f"Phone {stream} volume {cur}/{hi} ({pct}%)" + (" - muted." if cur == lo else ".")
 
 
-def phone_volume(action: Literal["get", "up", "down", "set", "mute", "unmute"] = "get",
+def phone_volume(action: Literal["get", "up", "down", "set", "max", "mute", "unmute"] = "get",
                  stream: Literal["media", "ring", "alarm", "call", "notification", "system"] = "media",
                  level: int | None = None, steps: int = 1) -> str:
-    """Phone volume: get, up/down (steps), set (level 0-100 %), mute, unmute. stream: media (default), ring,
-    alarm, call, notification, system."""
+    """Phone volume: get, up/down (steps), set (level 0-100 %), max, mute, unmute. stream: media (default),
+    ring, alarm, call, notification, system. Silent/vibrate: phone_setting('ringer', ...)."""
     steps = max(1, min(int(steps), 15))
     try:
         cur, lo, hi = _vol_get(stream)
@@ -69,6 +74,8 @@ def phone_volume(action: Literal["get", "up", "down", "set", "mute", "unmute"] =
         if level is None or not 0 <= level <= 100:
             raise ToolError("set needs level 0-100 (percent).")
         new = lo + round((hi - lo) * level / 100)
+    elif action == "max":
+        new = hi
     elif action == "mute":
         if cur > lo:
             _premute[stream] = cur
@@ -98,9 +105,19 @@ def phone_media(action: Literal["play_pause", "play", "pause", "next", "previous
 # ---------------- quick settings ----------------
 
 SETTINGS = Literal["wifi", "bluetooth", "mobile_data", "airplane", "dnd", "location", "battery_saver",
-                   "auto_rotate", "brightness", "screen_timeout", "flashlight"]
+                   "auto_rotate", "brightness", "screen_timeout", "flashlight", "torch", "hotspot", "nfc",
+                   "dark_mode", "ringer"]
 _ON = {"on", "true", "1", "enable", "enabled", "yes"}
 _OFF = {"off", "false", "0", "disable", "disabled", "no"}
+_NAMES = {"dnd": "Do Not Disturb", "wifi": "Wi-Fi", "nfc": "NFC", "hotspot": "Wi-Fi hotspot",
+          "flashlight": "flashlight", "torch": "flashlight", "dark_mode": "dark mode"}
+RINGER = {"normal": "NORMAL", "ring": "NORMAL", "sound": "NORMAL", "on": "NORMAL", "vibrate": "VIBRATE",
+          "vibration": "VIBRATE", "silent": "SILENT", "mute": "SILENT", "off": "SILENT"}
+
+# On-device helper (android/phone-helper/RoseCtl.java) for switches with no working shell command: flashlight,
+# hotspot, NFC. Its remote name carries the content hash, so a rebuilt dex is pushed again automatically.
+CTL_DEX = Path(__file__).resolve().parent.parent / "assets" / "phone" / "rose-ctl.dex"
+_ctl_remote: str | None = None
 
 
 def _onoff(value: str) -> bool:
@@ -109,7 +126,7 @@ def _onoff(value: str) -> bool:
         return True
     if v in _OFF:
         return False
-    raise ToolError("value must be 'on' or 'off'.")
+    raise ToolError("value must be 'on', 'off' or 'toggle'.")
 
 
 def _run(*args: str) -> str:
@@ -119,41 +136,182 @@ def _run(*args: str) -> str:
     return out
 
 
-def _flashlight() -> str:
+def _sh(script: str) -> str:
+    """Run a raw shell line (pipes allowed) on the phone; for fixed, ROSE-written commands only."""
+    return str(phone._adb("shell", script, timeout=20))
+
+
+def _ctl_path() -> str:
+    global _ctl_remote
+    if _ctl_remote is None:
+        _ctl_remote = f"/data/local/tmp/rose-ctl-{hashlib.sha256(CTL_DEX.read_bytes()).hexdigest()[:10]}.dex"
+    return _ctl_remote
+
+
+def _ctl_shell(script: str, timeout: float = 20) -> str:
+    """Run a shell line that uses the helper (guarded by `[ -f dex ]`); pushes the helper first if it isn't there."""
+    out = str(phone._adb("shell", script, timeout=timeout))
+    if out.strip().endswith("NOFILE"):
+        phone._adb("push", str(CTL_DEX), _ctl_path(), timeout=60)
+        out = str(phone._adb("shell", script, timeout=timeout))
+    return out
+
+
+def _ctl(*args: str, timeout: float = 20) -> str:
+    """Run one RoseCtl command on the phone (~0.3-0.7 s); pushes the helper first if it isn't there."""
+    dex = _ctl_path()
+    out = _ctl_shell(f"if [ -f {dex} ]; then CLASSPATH={dex} app_process / RoseCtl {' '.join(args)}; "
+                     "else echo NOFILE; fi", timeout=timeout)
+    line = next((ln for ln in reversed(out.splitlines()) if ln.startswith(("OK ", "ERR "))), out.strip())
+    if not line.startswith("OK "):
+        raise ToolError(f"The phone refused: {line.removeprefix('ERR ')[-200:]}")
+    return line[3:]
+
+
+def _torch_on() -> bool:
+    """The flashlight's state, from the camera service's torch log (newest entry first)."""
+    out = _sh("dumpsys media.camera | grep -m1 'Torch for camera id'")
+    return "turned on" in out
+
+
+# The camera service turns the torch off as soon as the client that switched it on dies, so a one-shot
+# `RoseCtl torch on` only blinks. "on" starts `RoseCtl torch hold` detached on the phone (process name below);
+# it keeps its binder client alive until "off" kills it.
+TORCH_PROC = "rose-torch"
+TORCH_LOG = "/data/local/tmp/rose-torch.log"
+# Its comm stays "main" (app_process), so pkill can't see the nice name; pidof reads the cmdline and can.
+TORCH_KILL = f"for p in $(pidof {TORCH_PROC}); do kill $p; done; true"
+
+
+def _torch_hold() -> None:
+    """Start the background torch holder and wait for its OK/ERR line."""
+    dex = _ctl_path()
+    _ctl_shell(f"if [ -f {dex} ]; then {TORCH_KILL}; rm -f {TORCH_LOG}; "
+               f"CLASSPATH={dex} nohup app_process / --nice-name={TORCH_PROC} RoseCtl torch hold "
+               f"</dev/null >{TORCH_LOG} 2>&1 & else echo NOFILE; fi")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        out = _sh(f"cat {TORCH_LOG} 2>/dev/null")
+        line = next((ln for ln in out.splitlines() if ln.startswith(("OK ", "ERR "))), None)
+        if line and line.startswith("OK "):
+            return
+        if line:
+            raise ToolError(f"The phone refused: {line.removeprefix('ERR ')[-200:]}")
+    _sh(TORCH_KILL)
+    raise ToolError("The phone refused: the torch helper didn't answer in 5 s")
+
+
+def _torch_switch(on: bool) -> None:
+    if on:
+        _torch_hold()
+    else:
+        _sh(TORCH_KILL)  # its exit turns a torch it switched on off
+        _ctl("torch", "off")           # and this covers a torch switched on elsewhere
+
+
+# Morse SOS (... --- ...) twice, as alternating on/off milliseconds starting with "on". Unit 250 ms: dot 1,
+# dash 3, gap inside a letter 1, between letters 3, between the two rounds 7. Played by one RoseCtl process on
+# the phone, so the timing is exact (an adb call per flash would add ~0.4 s each).
+_U = 250
+_S, _O = [_U] * 5, [3 * _U, _U, 3 * _U, _U, 3 * _U]
+_SOS_ROUND = _S + [3 * _U] + _O + [3 * _U] + _S
+SOS_PATTERN = _SOS_ROUND + [7 * _U] + _SOS_ROUND
+
+
+def _flash_sos() -> str:
+    _sh(TORCH_KILL)  # a held torch would fight the pattern's own client
+    _ctl("torch", "pattern", ",".join(map(str, SOS_PATTERN)), timeout=sum(SOS_PATTERN) / 1000 + 15)
+    return "Phone flashlight flashed SOS (... --- ...) twice; it's off now."
+
+
+def _flashlight(on: bool) -> str:
+    try:
+        try:
+            _torch_switch(on)
+        except ToolError:  # the camera service is briefly busy now and then: one quick retry
+            time.sleep(0.3)
+            _torch_switch(on)
+    except ToolError as e:
+        # Only when this phone won't let the shell drive the torch at all: tap the quick-settings tile instead.
+        if not re.search(r"Security|not available|ClassNotFound|NoSuchMethod", str(e)) or not _tile_flashlight(on):
+            raise ToolError(f"Couldn't switch the flashlight ({e}).") from None
+    return f"Phone flashlight turned {'on' if on else 'off'}."
+
+
+def _tile_flashlight(on: bool) -> bool:
+    """Fallback for phones where the camera service refuses the shell: tap the quick-settings tile."""
     from rose.tools import phone_actions as A
+    if _torch_on() == on:
+        return True
     phone._shell("cmd", "statusbar", "expand-settings")
     time.sleep(0.5)  # let the panel finish opening: a dump mid-animation misses the tile and costs another ~2.5 s
     try:
         tile = A._wait_ui(lambda ns: next((n for n in ns if re.search(r"flash ?light|torch", n["text"] + " " + n["desc"], re.I)), None), 3)
         if not tile:
-            raise ToolError("No flashlight tile in the phone's quick settings.")
+            return False
         A._tap(tile)
+        return True
     finally:
         time.sleep(0.4)
         phone._shell("cmd", "statusbar", "collapse")
-    return "Toggled the phone's flashlight."
 
 
-def phone_setting(setting: SETTINGS, value: str = "on", confirm: bool = False) -> str:
-    """Phone setting: value 'on'/'off' (wifi, bluetooth, mobile_data, airplane, dnd, location, battery_saver,
-    auto_rotate); brightness 0-100 or 'auto'; screen_timeout seconds; flashlight toggles. Wi-Fi/data off,
-    airplane on need confirm=true."""
-    if setting == "flashlight":
-        return _flashlight()
-    if setting == "brightness":
-        v = value.strip().lower()
-        if v == "auto":
-            _run("settings", "put", "system", "screen_brightness_mode", "1")
-            return "Phone brightness set to automatic."
+def _ringer_mode() -> str:
+    m = re.search(r"mode \(internal\) = (\w+)", _sh("dumpsys audio | grep -m1 'mode (internal)'"))
+    return m[1] if m else ""
+
+
+# Current on/off state of each toggle: (shell command, parser). Used for value='toggle'.
+_STATE: dict = {
+    "wifi": ("settings get global wifi_on", lambda o: o.strip() not in ("0", "")),
+    "bluetooth": ("settings get global bluetooth_on", lambda o: o.strip() not in ("0", "")),
+    "mobile_data": ("settings get global mobile_data", lambda o: o.strip() not in ("0", "")),
+    "airplane": ("settings get global airplane_mode_on", lambda o: o.strip() == "1"),
+    "dnd": ("settings get global zen_mode", lambda o: o.strip() not in ("0", "")),
+    "location": ("settings get secure location_mode", lambda o: o.strip() not in ("0", "")),
+    "battery_saver": ("settings get global low_power", lambda o: o.strip() == "1"),
+    "auto_rotate": ("settings get system accelerometer_rotation", lambda o: o.strip() == "1"),
+    "dark_mode": ("cmd uimode night", lambda o: "yes" in o),
+}
+
+
+def _is_on(setting: str) -> bool:
+    if setting in ("flashlight", "torch"):
+        return _torch_on()
+    if setting in ("nfc", "hotspot"):
+        return _ctl(setting, "state").endswith(" on")
+    cmd, parse = _STATE[setting]
+    return parse(_sh(cmd))
+
+
+def _brightness(value: str) -> str:
+    v = value.strip().lower()
+    if v == "auto":
+        _run("settings", "put", "system", "screen_brightness_mode", "1")
+        return "Phone brightness set to automatic."
+    if v in ("up", "down", "max", "min"):
+        cur = _sh("settings get system screen_brightness").strip()
+        now = int(cur) / 2.55 if cur.isdigit() else 50
+        pct = {"up": now + 15, "down": now - 15, "max": 100, "min": 0}[v]
+    else:
         try:
             pct = float(v.rstrip("%"))
         except ValueError:
-            raise ToolError("brightness takes 0-100 or 'auto'.") from None
+            raise ToolError("brightness takes 0-100, up, down, max, min or 'auto'.") from None
         if not 0 <= pct <= 100:
-            raise ToolError("brightness takes 0-100 or 'auto'.")
-        _run("settings", "put", "system", "screen_brightness_mode", "0")
-        _run("settings", "put", "system", "screen_brightness", str(max(1, round(pct * 2.55))))
-        return f"Phone brightness set to {pct:g}%."
+            raise ToolError("brightness takes 0-100, up, down, max, min or 'auto'.")
+    pct = max(0.0, min(100.0, pct))
+    _run("settings", "put", "system", "screen_brightness_mode", "0")
+    _run("settings", "put", "system", "screen_brightness", str(max(1, round(pct * 2.55))))
+    return f"Phone brightness set to {pct:.0f}%."
+
+
+def phone_setting(setting: SETTINGS, value: str = "on", confirm: bool = False) -> str:
+    """Phone setting. value on/off/toggle; flashlight also sos (Morse SOS, ~16 s); dark_mode also auto; ringer normal/vibrate/silent; brightness
+    0-100/up/down/max/min/auto; screen_timeout seconds. Wi-Fi/data off, airplane/hotspot on need confirm=true."""
+    if setting == "brightness":
+        return _brightness(value)
     if setting == "screen_timeout":
         try:
             secs = int(float(value))
@@ -162,12 +320,30 @@ def phone_setting(setting: SETTINGS, value: str = "on", confirm: bool = False) -
         secs = max(15, min(secs, 1800))
         _run("settings", "put", "system", "screen_off_timeout", str(secs * 1000))
         return f"Phone screen timeout set to {secs} s."
+    if setting == "ringer":
+        mode = RINGER.get(value.strip().lower())
+        if not mode:
+            raise ToolError("ringer takes normal, vibrate or silent.")
+        _run("cmd", "audio", "set-ringer-mode", mode)
+        got = _ringer_mode()
+        if got and got != mode:
+            raise ToolError(f"The phone kept its ringer on {got.lower()} (Do Not Disturb may be blocking it).")
+        return f"Phone ringer set to {mode.lower()}."
+    if setting in ("flashlight", "torch") and value.strip().lower() == "sos":
+        return _flash_sos()
+    if setting == "dark_mode" and value.strip().lower() == "auto":
+        _run("cmd", "uimode", "night", "auto")
+        return "Phone dark mode set to automatic (follows sunset/sunrise)."
 
-    on = _onoff(value)
-    cuts = (setting == "wifi" and not on) or (setting == "airplane" and on) or (setting == "mobile_data" and not on)
+    on = (not _is_on(setting)) if value.strip().lower() == "toggle" else _onoff(value)
+    cuts = ((setting == "wifi" and not on) or (setting == "airplane" and on) or (setting == "mobile_data" and not on)
+            or (setting == "hotspot" and on))
     if cuts and not confirm:
-        raise ToolError(f"Turning {setting.replace('_', ' ')} {'on' if on else 'off'} can disconnect ROSE from the "
-                        "phone (wireless ADB runs over the network). Ask the user, then call with confirm=true.")
+        raise ToolError(f"Turning {_NAMES.get(setting, setting.replace('_', ' '))} {'on' if on else 'off'} can "
+                        "disconnect ROSE from the phone (wireless ADB runs over the network). Ask the user, then "
+                        "call with confirm=true.")
+    if setting in ("flashlight", "torch"):
+        return _flashlight(on)
     if setting == "wifi":
         try:
             _run("cmd", "wifi", "set-wifi-enabled", "enabled" if on else "disabled")
@@ -179,7 +355,10 @@ def phone_setting(setting: SETTINGS, value: str = "on", confirm: bool = False) -
         except ToolError:
             _run("svc", "bluetooth", "enable" if on else "disable")
     elif setting == "mobile_data":
-        _run("svc", "data", "enable" if on else "disable")
+        try:
+            _run("cmd", "phone", "data", "enable" if on else "disable")
+        except ToolError:
+            _run("svc", "data", "enable" if on else "disable")
     elif setting == "airplane":
         _run("cmd", "connectivity", "airplane-mode", "enable" if on else "disable")
     elif setting == "dnd":
@@ -190,8 +369,13 @@ def phone_setting(setting: SETTINGS, value: str = "on", confirm: bool = False) -
         _run("cmd", "power", "set-mode", "1" if on else "0")
     elif setting == "auto_rotate":
         _run("settings", "put", "system", "accelerometer_rotation", "1" if on else "0")
-    name = {"dnd": "Do Not Disturb", "wifi": "Wi-Fi"}.get(setting, setting.replace("_", " "))
-    return f"Phone {name} turned {'on' if on else 'off'}."
+    elif setting == "dark_mode":
+        _run("cmd", "uimode", "night", "yes" if on else "no")
+    elif setting in ("nfc", "hotspot"):
+        got = _ctl(setting, "on" if on else "off")
+        if not got.endswith(" on" if on else " off"):
+            raise ToolError(f"The phone's {_NAMES[setting]} is still {got.split()[-1]}.")
+    return f"Phone {_NAMES.get(setting, setting.replace('_', ' '))} turned {'on' if on else 'off'}."
 
 
 # ---------------- status ----------------
@@ -210,6 +394,10 @@ _STATUS_SCRIPT = "; ".join([
         ("system", "accelerometer_rotation"))],
     *[f"echo @@v_{n}; cmd media_session volume --stream {STREAMS[n]} --get" for n in ("media", "ring", "alarm")],
     "echo @@storage", "df -h /data | tail -1",
+    "echo @@nfc", "cmd nfc status",
+    "echo @@night", "cmd uimode night",
+    "echo @@ringer", "dumpsys audio | grep -m1 'mode (internal)'",
+    "echo @@torch", "dumpsys media.camera | grep -m1 'Torch for camera id'",
 ])
 
 
@@ -254,6 +442,13 @@ def phone_status() -> dict:
         if m:
             vols[n] = f"{m[1]}/{m[3]}"
     out["volume"] = vols or None
+    nfc = s.get("nfc", "").lower()
+    out["nfc"] = "enabled" in nfc if "nfc is" in nfc else None
+    night = s.get("night", "").lower()
+    out["dark_mode"] = ("auto" if "auto" in night else "yes" in night) if "night mode" in night else None
+    m = re.search(r"= (\w+)", s.get("ringer", ""))
+    out["ringer"] = m[1].lower() if m else None
+    out["flashlight"] = "turned on" in s.get("torch", "")
     df = s.get("storage", "").split()
     out["storage"] = {"size": df[1], "used": df[2], "free": df[3]} if len(df) >= 4 else None
     return out
@@ -392,9 +587,33 @@ def _parse_time(t: str) -> tuple[int, int]:
     return h, mi
 
 
-def phone_alarm(time: str = "", timer_minutes: float = 0, label: str = "") -> str:
-    """Set an alarm on the phone (time '07:30' or '7:30 pm') or a countdown timer (timer_minutes), with an
-    optional label. Neither given: opens the alarm list."""
+_NEXT_ALARM = re.compile(r"Next alarm clock information:\s*\n\s*user:\d+.*?time:(\d+)")
+
+
+def _next_alarm() -> str:
+    out = _sh("dumpsys alarm | grep -A1 'Next alarm clock information'")
+    m = _NEXT_ALARM.search(out)
+    if not m:
+        return "No alarm is set on the phone."
+    import datetime as dt
+    when = dt.datetime.fromtimestamp(int(m[1]) / 1000)
+    day = "today" if when.date() == dt.date.today() else (
+        "tomorrow" if when.date() == dt.date.today() + dt.timedelta(days=1) else when.strftime("%a %d %b"))
+    return f"Next phone alarm: {when:%H:%M} {day}."
+
+
+def phone_alarm(time: str = "", timer_minutes: float = 0, label: str = "",
+                action: Literal["set", "next", "list", "dismiss", "snooze"] = "set") -> str:
+    """Phone alarms. set: alarm at time ('07:30', '7:30 pm') or timer (timer_minutes), optional label.
+    next: when the next alarm rings. list: open alarms. dismiss/snooze: the ringing alarm."""
+    if action == "next":
+        return _next_alarm()
+    if action == "list":
+        _run("am", "start", "-a", "android.intent.action.SHOW_ALARMS")
+        return "Opened the phone's alarms."
+    if action in ("dismiss", "snooze"):
+        _run("am", "start", "-a", f"android.intent.action.{action.upper()}_ALARM")
+        return f"Sent {action} to the phone's ringing alarm."
     label = label.strip()[:60]
     extra = ["--es", "android.intent.extra.alarm.MESSAGE", label] if label else []
     if timer_minutes:

@@ -13,9 +13,12 @@ Requests:
   {"op": "focus", "window": "...", "element": "..."}    -> grab focus, report whether it took
   {"op": "focused", "window": "", "expect": "..."}      -> focused element of the active window;
                                                            with `expect`, whether it contains that text
+  {"op": "here", "chars": 240}                          -> active window + focused element: role, name,
+                                                           screen box, text around the caret, selection
 """
 
 import json
+import re
 import sys
 import time
 
@@ -228,18 +231,64 @@ def do_read(req):
                 "element": _describe(path, n, value_chars=req.get("max_chars", 6000))}
     nodes = []
     walk(w, "", nodes, 4000)
-    parts, total = [], 0
+    compact = req.get("compact", True)
+    parts, total, seen_labels, recent = [], 0, set(), ""
     for _, n in nodes:
         if not _states(n).get("showing", True):
             continue
-        t = "" if _role(n) in SECRET else _text(n, limit=2000)
+        role = _role(n)
+        t = "" if role in SECRET else _text(n, limit=2000)
         t = (t or _name(n)).strip()
+        if compact and t:
+            t = _compact_text(t, role, title, seen_labels)
+            flat = " ".join(t.split())
+            if flat and flat in recent:  # a child repeating its parent's text (Chromium/Electron)
+                continue
+            recent = (recent + " " + flat)[-RECENT_CHARS:]
         if t and (not parts or parts[-1] != t):
             parts.append(t)
             total += len(t)
             if total > req.get("max_chars", 6000):
                 break
     return {"app": app, "window": title, "text": "\n".join(parts)}
+
+
+# Token diet for read: UI chrome adds nothing a model needs to read a window (title-bar buttons, the title
+# again, icon-font glyphs, "(Ctrl+Shift+E)" hints, the same "Close (Ctrl+W)" / "Tab actions" label once per tab,
+# containers repeating their children's labels).
+LABEL_ROLES = {"push button", "button", "toggle button", "menu item", "menu", "check menu item", "radio menu item",
+               "page tab", "tool bar", "split button", "combo box", "check box", "radio button", "tool tip",
+               "panel", "filler", "page tab list", "menu bar", "status bar", "section", "static", "image",
+               "landmark", "internal frame", "article", "icon"}
+LABEL_MAX = 80  # longer text is content, never deduplicated
+RECENT_CHARS = 800  # text this close behind that repeats is dropped
+TOOLTIP_ROLES = {"push button", "button", "status bar", "tool tip"}  # long names here are tooltips: cut
+TOOLTIP_MAX = 100
+TITLEBAR = {"minimise", "minimize", "maximise", "maximize", "restore", "close"}
+_SHORTCUT = re.compile(r"\s*\((?:Ctrl|Alt|Shift|Super|Meta|Cmd|Command|F\d{1,2}\b)[^()\n]{0,30}\)")
+_MARKUP = re.compile(r"\]\(command:|<(?:td|span|table|a href)\b|&nbsp;")  # status-bar tooltips: HTML/markdown
+_PUA = re.compile("[\ue000-\uf8ff\u200b\ufffc]")  # icon-font glyphs (codicons, Font Awesome), zero-width
+
+
+def _compact_text(t, role, title, seen_labels):
+    """One node's text with chrome removed ('' = drop it). Long or multi-line text (documents, terminals,
+    paragraphs) only loses blank lines and icon glyphs; short labels also lose shortcut hints and repeats."""
+    lines = [_PUA.sub("", ln).strip() for ln in t.splitlines()]
+    t = "\n".join(ln for ln in lines if ln)
+    if not t or t == title or role == "separator" or not any(ch.isalnum() for ch in t):
+        return ""
+    if (role in TOOLTIP_ROLES or _MARKUP.search(t)) and len(t) > TOOLTIP_MAX:
+        t = t.split("\n", 1)[0][:TOOLTIP_MAX].rstrip() + "…"
+    if role in LABEL_ROLES and "\n" not in t and len(t) <= LABEL_MAX:
+        t = _SHORTCUT.sub("", t).strip()
+        half = len(t) // 2  # "X - 1 requires restart X - 1 requires restart": one label said twice
+        if len(t) % 2 == 1 and t[:half] == t[half + 1:]:
+            t = t[:half]
+        low = t.lower()
+        if not t or low in seen_labels or (role in ("push button", "button") and low in TITLEBAR and not seen_labels):
+            return ""
+        seen_labels.add(low)
+    return t
 
 
 def do_click(req):
@@ -309,16 +358,65 @@ def _active_windows(query=""):
                 yield app, w
 
 
+_LAST_FOCUS = {}  # window -> (path, element): the last focused element found, checked first next time
+
+
+def find_focused(w, limit=6000):
+    """(path, element) with keyboard focus inside window `w`, or None. The last hit is re-checked first
+    (O(1) while focus stays put); otherwise a depth-first search over showing elements that stops at the
+    first focused one (was: list up to 6000 nodes, then scan)."""
+    key = hash(w)
+    hit = _LAST_FOCUS.get(key)
+    if hit is not None:
+        st = _states(hit[1])
+        if st.get("focused") and st.get("showing", True):
+            return hit
+    seen = [0]
+
+    def dfs(node, path, depth):
+        if seen[0] >= limit or depth > 40:
+            return None
+        try:
+            n = node.get_child_count()
+        except Exception:
+            return None
+        for i in range(min(n, 400)):
+            try:
+                c = node.get_child_at_index(i)
+            except Exception:
+                continue
+            if c is None:
+                continue
+            seen[0] += 1
+            st = _states(c)
+            if not st.get("showing", True):
+                continue  # hidden subtree: focus can't be in there
+            p = f"{path}.{i}" if path else str(i)
+            if st.get("focused"):
+                return p, c
+            r = dfs(c, p, depth + 1)
+            if r is not None:
+                return r
+        return None
+
+    found = dfs(w, "", 0)
+    if len(_LAST_FOCUS) > 64:
+        _LAST_FOCUS.clear()
+    if found is not None:
+        _LAST_FOCUS[key] = found
+    return found
+
+
 def do_focused(req):
     """The element that has keyboard focus in the active window (or in `window`), for read-back."""
     for app, w in _active_windows(req.get("window", "")):
-        nodes = []
-        walk(w, "", nodes, 6000)
-        for p, n in nodes:
+        hit = find_focused(w)
+        for p, n in [hit] if hit else []:
             st = _states(n)
             if st.get("focused") and st.get("showing", True):
                 d = _describe(p, n, value_chars=0)  # value not returned by default
                 d.pop("value", None)
+                d["editable"] = bool(st.get("editable")) or _role(n) in TEXTUAL
                 out = {"app": _name(app), "window": _name(w), "window_active": bool(_states(w).get("active")),
                        "element": d}
                 exp = req.get("expect")
@@ -333,6 +431,115 @@ def do_focused(req):
         return {"app": _name(app), "window": _name(w), "window_active": bool(_states(w).get("active")),
                 "element": None}
     return {"app": None, "window": None, "element": None}
+
+
+def _caret_text(n, chars):
+    """Text around the caret ('|' marks it), about chars*2/3 before and chars/3 after; '' without a Text iface."""
+    try:
+        if n.get_text_iface() is None:
+            return ""
+        total = Atspi.Text.get_character_count(n)
+        c = Atspi.Text.get_caret_offset(n)
+        if c < 0 or c > total:
+            c = total
+        a, b = max(0, c - chars * 2 // 3), min(total, c + chars // 3)
+        before = (Atspi.Text.get_text(n, a, c) or "").replace("\ufffc", "")
+        after = (Atspi.Text.get_text(n, c, b) or "").replace("\ufffc", "")
+        return ("…" if a > 0 else "") + before + "|" + after + ("…" if b < total else "")
+    except Exception:
+        return ""
+
+
+def _selection(n, chars):
+    try:
+        if n.get_text_iface() is None or Atspi.Text.get_n_selections(n) < 1:
+            return ""
+        r = Atspi.Text.get_selection(n, 0)
+        if r.end_offset <= r.start_offset:
+            return ""
+        t = Atspi.Text.get_text(n, r.start_offset, min(r.end_offset, r.start_offset + chars)) or ""
+        return t + ("…" if r.end_offset - r.start_offset > chars else "")
+    except Exception:
+        return ""
+
+
+def do_here(req):
+    """Where the user is working: the active window and its focused element (role, name, screen box, text
+    around the caret and the selection). Password fields: role only, never their text."""
+    chars = max(40, min(int(req.get("chars", 240)), 2000))
+    for app, w in _active_windows(""):
+        out = {"app": _name(app), "window": _name(w)}
+        hit = find_focused(w)
+        if hit is None:
+            return out
+        p, n = hit
+        role = _role(n)
+        el = {"id": "#" + p, "role": role, "name": _name(n)[:120]}
+        try:
+            ext = n.get_extents(Atspi.CoordType.SCREEN)
+            if ext.width > 0 and ext.height > 0:
+                el.update(x=ext.x, y=ext.y, w=ext.width, h=ext.height)
+        except Exception:
+            pass
+        if role in SECRET:
+            el["secret"] = True
+        else:
+            t = _caret_text(n, chars)
+            if t.strip("|…"):
+                el["caret"] = t
+            sel = _selection(n, chars)
+            if sel.strip():
+                el["selection"] = sel
+        out["element"] = el
+        return out
+    return {}
+
+
+def _contains(n, x, y):
+    try:
+        e = n.get_extents(Atspi.CoordType.SCREEN)
+        return e.width > 0 and e.height > 0 and e.x <= x < e.x + e.width and e.y <= y < e.y + e.height
+    except Exception:
+        return False
+
+
+def do_at(req):
+    """The deepest element at screen point (x, y): the active window first, then other showing windows.
+    Password fields: role only."""
+    x, y = int(req["x"]), int(req["y"])
+    desk = Atspi.get_desktop(0)
+    wins = []
+    for app in _apps(desk):
+        for j in range(app.get_child_count()):
+            w = app.get_child_at_index(j)
+            if w is not None and _states(w).get("showing") and _contains(w, x, y):
+                wins.append((not _states(w).get("active"), app, w))
+    wins.sort(key=lambda t: t[0])
+    for _, app, w in wins:
+        node, depth = w, 0
+        while depth < 40:
+            try:
+                child = node.get_accessible_at_point(x, y, Atspi.CoordType.SCREEN)
+            except Exception:
+                child = None
+            if child is None or child == node:
+                break
+            node, depth = child, depth + 1
+        if node is w:
+            continue
+        el = {"role": _role(node), "name": _name(node)[:120]}
+        try:
+            e = node.get_extents(Atspi.CoordType.SCREEN)
+            el.update(x=e.x, y=e.y, w=e.width, h=e.height)
+        except Exception:
+            pass
+        if el["role"] not in SECRET:
+            t = _text(node, limit=200)
+            if t.strip() and t.strip() != el["name"]:
+                el["text"] = " ".join(t.split())[:200]
+        el["actionable"] = el["role"] in ACTIONABLE
+        return {"app": _name(app), "window": _name(w), "element": el}
+    return {"element": None}
 
 
 def do_boxes(req):
@@ -375,7 +582,7 @@ def _boxes_of(app, w, unnamed=False):
 
 
 OPS = {"list": do_list, "read": do_read, "click": do_click, "set_text": do_set_text, "focus": do_focus,
-       "focused": do_focused, "boxes": do_boxes}
+       "focused": do_focused, "boxes": do_boxes, "here": do_here, "at": do_at}
 
 
 def handle(req):

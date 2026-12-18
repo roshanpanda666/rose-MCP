@@ -180,7 +180,12 @@ def test_key_names_are_normalized_and_unknown_ones_refused(no_commands, monkeypa
     monkeypatch.setattr(input, "_keysym_known", lambda name: name in known)
     with pytest.raises(ToolError, match="confirm=true"):
         input.press_keys("Enter")  # alias of Return still needs confirm
-    input.press_keys("Enter ctrl+ESC backspace pagedown f5 ArrowUp", confirm=True)
+    with pytest.raises(ToolError, match="window="):
+        input.press_keys("Enter", confirm=True)  # Enter must name its window, to verify focus first
+    win = {"id": "0x1", "title": "Editor", "app": "code"}
+    monkeypatch.setattr(input, "_active", lambda: win)
+    monkeypatch.setattr(input, "_focused_now", lambda window="": None)
+    input.press_keys("Enter ctrl+ESC backspace pagedown f5 ArrowUp", confirm=True, window="Editor")
     assert [c[-1] for c in no_commands] == ["Return", "ctrl+Escape", "BackSpace", "Page_Down", "F5", "Up"]
     no_commands.clear()
     with pytest.raises(ToolError, match="Unknown key 'Foo'"):

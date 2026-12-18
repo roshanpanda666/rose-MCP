@@ -214,7 +214,8 @@ def run(full: bool = False, port: int | None = None, phone: bool = False) -> int
                            ("list_projects", {"query": "rose"}), ("activity_today", {}), ("standup", {}),
                            ("clipboard_history", {}), ("today_overview", {}), ("failure_report", {"days": 1}), ("project_radar", {"check_ci": False}),
                            ("claude_job_status", {}), ("memory_list", {"limit": 3}),
-                           ("sort_downloads", {"dry_run": True}), ("screen_frame", {"max_side": 320})]:
+                           ("sort_downloads", {"dry_run": True}), ("screen_frame", {"max_side": 320}),
+                           ("jarvis_status", {}), ("jarvis_look", {"query": "ROSE"})]:  # off: no screen read
             await ok(tool, args)
         for tool, args in [("freellm_info", {}), ("docker", {}), ("package_updates", {}), ("phone_devices", {}),
                            ("screen_ocr", {"copy": False}), ("find_on_screen", {"target": "ROSE"}),
@@ -459,7 +460,7 @@ clipboard_history today_overview failure_report project_radar claude_job_status 
 memory_forget memory_write memory_link memory_recall memory_graph
 sort_downloads screen_frame freellm_info docker package_updates phone_devices screen_ocr
 find_on_screen explain_error git_status git_diff_summary git_log_today project_tasks git_branch project_logs
-create_folder edit_file copy_file zip_files unzip_file trash_file agent_browser_status"""
+create_folder edit_file copy_file zip_files unzip_file trash_file agent_browser_status jarvis_status jarvis_look"""
 _FULL = """open_app focus_window close_window open_url open_path mouse_click scroll type_text press_keys webcam_capture
 speak forge_run forge_status bridge_post schedule_add schedule_remove ui_click ui_read ui_fill
 ui_enable_app_accessibility browser_start browser_open browser_tabs browser_fill browser_click browser_read
@@ -484,6 +485,8 @@ _MANUAL = {
     "arrange_window": "moves user windows", "tile_windows": "moves user windows",
     "recording_start": "records the screen", "recording_stop": "pairs with recording_start",
     "webcam_live_frame": "camera on", "webcam_live_stream": "camera on", "webcam_live_stop": "pairs with stream",
+    "phone_camera_live_stream": "phone camera on", "phone_camera_live_frame": "needs the phone camera stream",
+    "phone_camera_live_stop": "pairs with stream",
     "screen_live_stream": "streams the screen", "screen_live_stop": "pairs with stream",
     "mic_live_start": "microphone on", "mic_live_stop": "pairs with mic_live_start",
     "motion_watch_start": "camera on", "motion_events": "needs motion_watch", "motion_watch_stop": "pairs with start",
@@ -493,6 +496,15 @@ _MANUAL = {
     "phone_screen": "acts on the phone", "phone_alarm": "sets a real alarm", "phone_open_url": "acts on the phone",
     "phone_scroll": "acts on the phone", "send_to_phone": "pushes a file to the phone",
     "phone_get_files": "pulls files from the phone",
+    "jarvis_start": "watches the live screen; unit-tested in tests/test_jarvis.py",
+    "jarvis_stop": "pairs with jarvis_start",
+    "set_timer": "starts a real systemd timer that notifies and chimes; unit-tested in tests/test_jarvis_extras.py",
+    "run_steps": "runs other tools' live actions; unit-tested in tests/test_jarvis_extras.py",
+    "where_am_i": "reads the live focus/pointer; unit-tested in tests/test_sync.py",
+    "minimize_window": "moves user windows", "resize_window": "moves user windows",
+    "click_here": "clicks on the live desktop", "mouse_drag": "drags on the live desktop",
+    "screen_marks": "reads the live screen; unit-tested in tests/test_sync.py",
+    "click_mark": "clicks on the live desktop; unit-tested in tests/test_sync.py",
 }
 PLAN: dict[str, str] = {
     **{t: "default" for t in _DEFAULT.split()}, **{t: "full (rose selftest --full)" for t in _FULL.split()},

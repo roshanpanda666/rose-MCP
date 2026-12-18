@@ -26,6 +26,9 @@ def clicks(monkeypatch):
     monkeypatch.setattr(inp, "_active", lambda: {"title": "Mail"})
     monkeypatch.setattr(inp.time, "sleep", lambda s: None)
     monkeypatch.setattr(pointer, "run", lambda cmd, **k: done.append(tuple(cmd)) or b"")
+    # OCR-aimed clicks are verified against real frames; that has its own tests (tests/test_jarvis_extras.py)
+    monkeypatch.setattr(pointer, "_verify_target", lambda c, words: None)
+    monkeypatch.setattr(pointer.screenshot, "_grab_x11", lambda: None)
     return done
 
 

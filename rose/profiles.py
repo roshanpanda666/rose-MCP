@@ -4,7 +4,7 @@ Profiles are lists of tool names or glob patterns ("phone_*"). Built in:
   dev      code work: files, git, projects, Claude Code handoff, GitHub, Docker, Forge, FreeLLMAPI
   phone    the Android phone plus light laptop control (media, volume, apps, screen, routines)
   desktop  laptop control: apps, windows, input, accessibility tree, browser, audio, Wi-Fi, recording
-  voice    lean set for Claude voice/chat on claude.ai (25 tools); every other tool stays reachable
+  voice    lean set for Claude voice/chat on claude.ai (27 tools); every other tool stays reachable
            through rose_tools (find) + rose_tool (call), so the per-request tool list is ~4x smaller
   full     every tool (the default, so nothing changes until you pick profiles)
 Every profile except voice also gets CORE (approvals, undo, memory, notifications, today's agenda, ...).
@@ -56,8 +56,8 @@ PHONE = [
 DESKTOP = [
     "take_screenshot", "list_monitors", "mouse_*", "scroll", "type_text", "press_keys", "click_on_screen",
     "find_on_screen", "screen_elements", "screen_frame", "screen_live_*", "screen_ocr", "ui_*", "browser_*",
-    "agent_browser_*", "list_apps", "open_app", "open_url", "open_path", "list_windows", "focus_window", "close_window",
-    "move_window", "arrange_window", "tile_windows", "workspace", "quick_settings", "set_quick_setting",
+    "agent_browser_*", "jarvis_*", "where_am_i", "screen_marks", "click_mark", "click_here", "list_apps", "open_app", "open_url", "open_path", "list_windows", "focus_window", "close_window",
+    "move_window", "arrange_window", "minimize_window", "resize_window", "tile_windows", "workspace", "quick_settings", "set_quick_setting",
     "lock_screen", "power_control", "media_control", "audio_devices", "set_audio_device", "set_mic_muted",
     "bluetooth_*", "wifi_*", "speak", "stop_process", "list_commands", "run_command", "webcam_*", "list_cameras",
     "mic_*", "motion_*", "recording_*", "run_routine", "list_routines", "save_routine", "schedule_*",
@@ -71,7 +71,8 @@ VOICE = [
     "rose_tools", "rose_tool", "press_keys", "take_screenshot", "list_windows", "type_text", "check_approval",
     "screen_ocr", "focus_window", "phone_screenshot", "phone_tap", "phone_ui_list", "open_url", "search_files",
     "open_app", "mouse_click", "close_window", "memory_recall", "hand_to_claude", "click_on_screen", "read_file",
-    "phone_click_text", "list_dir", "phone_open_url", "open_path",
+    "phone_click_text", "run_steps", "jarvis_look", "where_am_i", "screen_marks", "click_mark",
+    # list_dir, phone_open_url, open_path (least used) left for rose_tool: room for the 3 above at the same size
 ]
 
 BUILTIN: dict[str, list[str]] = {"dev": DEV, "phone": PHONE, "desktop": DESKTOP, "voice": VOICE}

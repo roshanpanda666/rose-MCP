@@ -26,6 +26,9 @@
 
   <main id="main">
     <header id="top">
+      <button id="sideToggle" class="icon-btn" title="Hide tabs (Ctrl+B)" aria-label="Toggle tab bar" aria-expanded="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path class="chev" d="M15.5 10l-2 2 2 2"/></svg>
+      </button>
       <h1 id="title">Overview</h1>
       <span id="updated" class="muted small"></span>
       <div class="grow"></div>
@@ -67,6 +70,21 @@
           <div class="card">
             <div class="card-h"><h2>Recent tool calls</h2><span class="muted small" id="callsSummary"></span></div>
             <table class="tbl" id="recentCalls"></table>
+          </div>
+        </div>
+        <div class="grid2">
+          <div class="card jarvis-card">
+            <div class="card-h"><h2>Jarvis mode</h2><span id="jarvisPill" class="pill">Off</span></div>
+            <div class="muted small" id="jarvisInfo">Reads the screen as text, kept in memory only. Say “Jarvis stop” to stop.</div>
+            <div class="row jarvis-btns">
+              <button id="jarvisStart" class="primary">Start</button>
+              <button id="jarvisStop">Stop</button>
+            </div>
+            <label class="field jarvis-hk"><span>Shortcut</span>
+              <span class="row"><input id="jarvisHotkey" placeholder="super+j (empty = off)" spellcheck="false" autocomplete="off">
+                <button id="jarvisHotkeySave" class="small-btn">Save</button></span>
+            </label>
+            <div class="muted small" id="jarvisHotkeyNote"></div>
           </div>
         </div>
       </section>
@@ -260,7 +278,6 @@
               <div class="row">
                 <label class="grow slider-l">Brightness <input type="range" id="phoneBright" min="0" max="100" step="5"></label>
                 <button data-pset="brightness" data-val="auto" class="small-btn">Auto</button>
-                <button id="phoneFlash" class="small-btn">Flashlight</button>
               </div>
             </div>
 
@@ -270,6 +287,12 @@
                 <select id="phoneStream"><option>media</option><option>ring</option><option>alarm</option><option>notification</option><option>call</option></select>
                 <input type="range" id="phoneVol" min="0" max="100" step="5" class="grow">
                 <button id="phoneMute" class="small-btn">Mute</button>
+              </div>
+              <div class="row">
+                <span class="muted small">Ringer</span>
+                <button data-pset="ringer" data-val="normal" class="small-btn">Sound</button>
+                <button data-pset="ringer" data-val="vibrate" class="small-btn">Vibrate</button>
+                <button data-pset="ringer" data-val="silent" class="small-btn">Silent</button>
               </div>
               <div class="row media-row">
                 <button data-pmedia="previous">⏮</button>
