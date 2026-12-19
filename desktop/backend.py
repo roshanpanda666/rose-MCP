@@ -112,7 +112,10 @@ def set_lockdown(on: bool) -> str:
 
 
 def end_grant() -> str:
-    return "Grant ended." if guard.end_grant("desktop") else "No grant was active."
+    from rose import fingerprint
+    had_grant = guard.end_grant("desktop")
+    windows = fingerprint.end_windows("ended from the dashboard")
+    return "Approvals ended." if had_grant or windows else "No approval was active."
 
 
 def save_tunnel(provider: str, domain: str) -> str:

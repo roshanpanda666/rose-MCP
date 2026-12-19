@@ -65,6 +65,7 @@ def settings():
 
     def change(**values):
         config.update_settings(values)
+        config._cache["key"] = None  # same-size rewrites within one mtime tick would hit the stale cache
 
     yield change
     config.CONFIG_PATH.write_text(original)

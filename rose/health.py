@@ -131,6 +131,11 @@ def collect(probe_public: bool = True) -> dict:
     from rose import guard
     snap["lockdown"] = guard.lockdown()
     snap["gui_grant"] = guard.grant_info()
+    try:
+        from rose import fingerprint
+        snap["fp_window"] = fingerprint.window_state()
+    except Exception:
+        snap["fp_window"] = None
     snap["failed_logins"] = [e for e in auth_events if e["event"] == "oauth_login_failed"]
     snap["refused_registrations"] = [e for e in auth_events if e["event"] == "oauth_register_refused"]
     snap["day_ago"] = day_ago

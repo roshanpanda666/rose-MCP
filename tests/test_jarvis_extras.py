@@ -452,13 +452,14 @@ def test_new_config_keys_have_safe_defaults():
 
 # ---------------- session grant ----------------
 
-def test_running_session_covers_look_but_not_clicks_or_a_locked_phone(monkeypatch, settings):
+def test_running_session_covers_routine_clicks_but_not_sensitive_ones_or_a_locked_phone(monkeypatch, settings):
     from rose import fingerprint
     monkeypatch.setattr(fingerprint, "lost_armed", lambda: False)
     monkeypatch.setattr(fingerprint, "lock_state", lambda: "unlocked")
     monkeypatch.setattr(jarvis, "session_active", lambda max_age=1.0: True)
     assert fingerprint._gate("jarvis_look", {}, "Claude (x)", False, True) is None
-    out = fingerprint._gate("click_on_screen", {"target": "Send"}, "Claude (x)", False, False)
+    assert fingerprint._gate("click_on_screen", {"target": "File menu"}, "Claude (x)", False, False) is None
+    out = fingerprint._gate("click_on_screen", {"target": "Send"}, "Claude (x)", False, False)  # sends: sensitive
     assert out and out["status"] == "approval_required"
     monkeypatch.setattr(fingerprint, "lock_state", lambda: "locked")
     with pytest.raises(ToolError, match="locked"):

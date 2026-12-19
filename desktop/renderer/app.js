@@ -20,6 +20,7 @@ function el(tag, attrs, ...kids) {
 }
 const esc = (s) => String(s ?? "");
 const hhmm = (epoch) => new Date(epoch * 1000).toTimeString().slice(0, 5);
+const fpLeft = (w) => { const s = Math.max(0, Math.round(w.until - Date.now() / 1000)); return s >= 60 ? `${Math.floor(s / 60)}m left` : `${s}s left`; };
 function toast(msg, kind = "") {
   const t = el("div", { class: `toast ${kind}` }, typeof msg === "string" ? msg : JSON.stringify(msg));
   $("toasts").append(t);
@@ -165,6 +166,7 @@ function render() {
   setDot("sideRemote", remoteCls, !s.remote_running ? "Remote off" : probe === 401 ? "Remote live" : probe && probe < 400 ? "Remote OPEN (no auth!)" : "Remote checking…");
 
   // KPIs
+  const fpw = s.fp_window;
   const k = (icon, label, value, sub, goto) => el("div", { class: "kpi", onclick: () => go(goto) },
     el("div", { class: "k" }, svg(icon), label), el("div", { class: "v" }, value), el("div", { class: "s" }, sub));
   $("kpis").replaceChildren(
@@ -172,8 +174,10 @@ function render() {
     k("remote", "Remote access", !s.remote_running ? "Off" : probe === 401 ? "Live" : "Checking", s.public_url || "no URL", "remote"),
     k("activity", "Tool calls today", String(s.calls_today_n), `${s.remote_calls_today_n} from remote · ${s.errors_hour.length} errors last hour`, "logs"),
     k("phone", "Phone", phoneState.label, phoneState.sub, "phone"),
-    k("shield", "Safety", s.lockdown ? "LOCKDOWN" : s.grant ? "Grant open" : "Normal",
-      s.grant ? `${s.grant.caller || "client"} pre-approved until ${hhmm(s.grant.until)}` : `${s.pending_approvals.length} pending approvals`, "remote"),
+    k("shield", "Safety", s.lockdown ? "LOCKDOWN" : fpw && fpw.active ? `Approved · ${fpLeft(fpw)}` : s.grant ? "Grant open" : "Normal",
+      fpw && fpw.active ? `${fpw.caller || "client"} until ${hhmm(fpw.until)} or phone lock · sensitive asks` :
+      s.grant ? `${s.grant.caller || "client"} pre-approved until ${hhmm(s.grant.until)}` :
+      fpw && fpw.jarvis_free ? "Jarvis mode: routine tools run, sensitive asks" : `${s.pending_approvals.length} pending approvals`, "remote"),
   );
 
   // approvals
@@ -257,8 +261,12 @@ function renderRemote() {
   $("newUrl").disabled = !s.remote_running || s.tunnel.permanent;
   $("lockdownBtn").textContent = s.lockdown ? "Lockdown: ON" : "Lockdown";
   $("lockdownBtn").className = s.lockdown ? "danger on" : "";
-  $("endGrant").disabled = !s.grant;
-  $("grantLine").textContent = s.grant ? `Approval grant open for ${s.grant.caller || "a client"} until ${hhmm(s.grant.until)}.` : "No approval grant open.";
+  const fpOpen = !!(s.fp_window && s.fp_window.active);
+  $("endGrant").disabled = !s.grant && !fpOpen;
+  $("grantLine").textContent = fpOpen
+    ? `Fingerprint approval window open for ${s.fp_window.caller || "a client"}: ${fpLeft(s.fp_window)} (until ${hhmm(s.fp_window.until)}, ends early if the phone locks). Sending, deleting and payments still ask every time.`
+    : s.grant ? `Approval grant open for ${s.grant.caller || "a client"} until ${hhmm(s.grant.until)}.`
+    : s.fp_window && s.fp_window.enabled ? `No approval window open: the next action asks for your fingerprint (window ${s.fp_window.minutes} min).` : "No approval grant open.";
   if (document.activeElement !== $("ngrokDomain")) $("ngrokDomain").value = s.tunnel.ngrok_domain || "";
   if (document.activeElement !== $("tunnelProvider")) $("tunnelProvider").value = s.tunnel.provider === "ngrok" ? "ngrok" : "cloudflare";
   $("checklist").replaceChildren(...s.tunnel.readiness.map((r) => el("li", null,
