@@ -510,6 +510,9 @@ _MANUAL = {
     "click_here": "clicks on the live desktop", "mouse_drag": "drags on the live desktop",
     "screen_marks": "reads the live screen; unit-tested in tests/test_sync.py",
     "click_mark": "clicks on the live desktop; unit-tested in tests/test_sync.py",
+    "image_osint": "sends image URLs to public services; unit-tested in tests/test_osint.py",
+    "place_lookup": "queries OpenStreetMap Nominatim; unit-tested in tests/test_osint.py",
+    "own_asset_check": "queries breach/DNS/username services; unit-tested in tests/test_osint.py",
 }
 PLAN: dict[str, str] = {
     **{t: "default" for t in _DEFAULT.split()}, **{t: "full (rose selftest --full)" for t in _FULL.split()},

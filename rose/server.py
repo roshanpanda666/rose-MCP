@@ -30,7 +30,7 @@ from rose.common import ToolError, logged  # noqa: E402
 from rose.config import load_config  # noqa: E402
 from rose.tools import (  # noqa: E402
     agent_browser, apps, bridge, claude_app, marks, browser, clipboard, device, files, forge, freellm, github, input, motion, notify, phone, pointer, power, projects, handoff, dev, memory, phone_actions, phone_cam, phone_control, phone_guard, routines, undo,
-    quick, recorder, screenshot, system, ui, webcam, docker, organize, packages, phone_files,
+    quick, recorder, screenshot, system, ui, webcam, docker, organize, packages, phone_files, osint,
 )
 
 INSTRUCTIONS = (
@@ -344,6 +344,9 @@ def _core_tools() -> list[tuple[Callable, ToolAnnotations]]:
         (input.mouse_drag, WRITES),
         (marks.screen_marks, READ_ONLY),
         (marks.click_mark, WRITES),
+        (osint.image_osint, OPEN_READ),
+        (osint.place_lookup, OPEN_READ),
+        (osint.own_asset_check, OPEN_READ),
     ]
 
 

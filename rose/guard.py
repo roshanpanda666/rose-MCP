@@ -65,6 +65,7 @@ UNTRUSTED_TOOLS = {
     "clipboard_history", "screen_ocr", "claude_usage", "find_on_screen", "screen_elements", "docker", "list_routines",
     "list_triggers", "phone_get_files", "check_approval", "undo_history", "recording_list", "jarvis_look",
     "phone_camera_live_stream", "phone_camera_live_frame",
+    "image_osint", "place_lookup", "own_asset_check",
 }
 
 # Mouse/keyboard control from a remote client needs approval, because a click can press "Send"
@@ -98,7 +99,9 @@ FRESH_PRESETS = {"docker-stop-all", "docker-desktop-stop"}
 
 # Read-only by annotation, but they send text to outside services: blocked in lockdown like any write.
 OPEN_WORLD_READS = {"freellm_ask", "freellm_web_search", "today_overview", "github_my_prs", "github_pr_status",
-                    "github_ci_runs", "github_notifications"}
+                    "github_ci_runs", "github_notifications",
+                    # OSINT: image URLs, places, the user's domains/emails/usernames go to public lookup services
+                    "image_osint", "place_lookup", "own_asset_check"}
 
 
 def _url_carries_data(url: Any) -> bool:
