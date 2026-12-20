@@ -513,6 +513,7 @@ _MANUAL = {
     "image_osint": "sends image URLs to public services; unit-tested in tests/test_osint.py",
     "place_lookup": "queries OpenStreetMap Nominatim; unit-tested in tests/test_osint.py",
     "own_asset_check": "queries breach/DNS/username services; unit-tested in tests/test_osint.py",
+    "a11y_doctor": "reads the live accessibility tree; unit-tested in tests/test_speed_a11y.py",
 }
 PLAN: dict[str, str] = {
     **{t: "default" for t in _DEFAULT.split()}, **{t: "full (rose selftest --full)" for t in _FULL.split()},

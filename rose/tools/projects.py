@@ -202,5 +202,9 @@ def open_in_code(folder: Path, file: Path | None = None) -> None:
     exe = shutil.which("code")
     if not exe:
         raise ToolError("VS Code ('code') isn't installed; use app='files'.")
-    cmd = [exe, str(folder)] + ([str(file)] if file else [])
-    launch_detached(cmd, name="code")
+    from rose.tools import a11y
+
+    # A fresh VS Code window gets its accessibility tree (ui_*); an already-running one ignores the switch.
+    base, env = a11y.chromium_launch([exe], "code")
+    cmd = base + [str(folder)] + ([str(file)] if file else [])
+    launch_detached(cmd, name="code", env_extra=env)

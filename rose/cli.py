@@ -697,6 +697,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=["install", "uninstall", "status"], nargs="?", default="status")
     p.add_argument("--settings", default="", help="settings.json path (default ~/.claude/settings.json)")
     p.set_defaults(fn=lambda a: __import__("importlib").import_module("rose.claude_events").hooks_cli(a.action, a.settings))
+    p = sub.add_parser("models", help="optional local models (OCR, voice, screen parser): status | fetch <name|all>")
+    p.add_argument("action", choices=["status", "fetch"], nargs="?", default="status")
+    p.add_argument("name", nargs="?", default="")
+    p.set_defaults(fn=lambda a: __import__("importlib").import_module("rose.models").cli(a.action, a.name))
     args = ap.parse_args(argv)
     return args.fn(args) or 0
 

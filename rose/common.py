@@ -165,10 +165,12 @@ def display_env() -> dict[str, str]:
     return env
 
 
-def launch_detached(cmd: list[str], cwd: str | None = None, name: str = "") -> subprocess.Popen:
+def launch_detached(cmd: list[str], cwd: str | None = None, name: str = "",
+                    env_extra: dict[str, str] | None = None) -> subprocess.Popen:
     """Start a desktop app in its own systemd --user scope, so it never lives in rose.service's cgroup
-    (a ROSE restart would otherwise kill it: KillMode=control-group). Falls back to a plain detached process."""
-    env = display_env()
+    (a ROSE restart would otherwise kill it: KillMode=control-group). Falls back to a plain detached process.
+    env_extra: variables added to the app's environment (e.g. ACCESSIBILITY_ENABLED=1 for Electron)."""
+    env = {**display_env(), **(env_extra or {})}
     full = list(cmd)
     if shutil.which("systemd-run") and os.environ.get("ROSE_NO_SCOPE") != "1":
         tag = "".join(c if c.isalnum() else "-" for c in (name or os.path.basename(cmd[0])))[:40].strip("-") or "app"

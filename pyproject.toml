@@ -17,6 +17,19 @@ dependencies = [
     "vosk>=0.3.45",  # offline "Hey Rose" wake word (rose face)
 ]
 
+[project.optional-dependencies]
+# Speed upgrades (BENCHMARKS.md). Each one is optional: without it ROSE uses the old engine.
+speed = [
+    "rapidocr>=3.10",  # OCR: PP-OCRv6 tiny on ONNX Runtime (tesseract stays the fallback)
+    "onnxruntime>=1.32",
+]
+# One-time export of OmniParser V2's detector to ONNX (`rose models fetch omniparser`). Heavy (torch).
+# Runtime needs only onnxruntime. ultralytics and the icon_detect weights are AGPL-3.0.
+omniparser = [
+    "huggingface_hub>=0.30",
+    "ultralytics>=8.3",
+]
+
 [project.scripts]
 rose = "rose.cli:main"
 

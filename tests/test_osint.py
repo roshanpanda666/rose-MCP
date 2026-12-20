@@ -31,8 +31,9 @@ def photo(tmp_path, monkeypatch):
 
 def test_tools_registered_last_and_marked():
     names = [fn.__name__ for fn, _ in server._tool_table(include_optional=False)]
-    assert names[-3:] == ["image_osint", "place_lookup", "own_asset_check"]
-    for n in names[-3:]:
+    i = names.index("image_osint")  # appended after every older tool (later tools may follow)
+    assert names[i:i + 3] == ["image_osint", "place_lookup", "own_asset_check"]
+    for n in names[i:i + 3]:
         assert n in guard.UNTRUSTED_TOOLS and n in guard.OPEN_WORLD_READS
 
 

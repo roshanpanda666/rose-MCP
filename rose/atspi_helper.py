@@ -15,6 +15,7 @@ Requests:
                                                            with `expect`, whether it contains that text
   {"op": "here", "chars": 240}                          -> active window + focused element: role, name,
                                                            screen box, text around the caret, selection
+  {"op": "census", "limit": 40}                         -> every app: pid, window count, node count
 """
 
 import json
@@ -581,8 +582,43 @@ def _boxes_of(app, w, unnamed=False):
     return out
 
 
+def _count(node, limit, depth=0):
+    """Accessible nodes under `node` (itself included), stopping at `limit`; cheap and bounded."""
+    c = 1
+    if depth > 12:
+        return c
+    try:
+        k = node.get_child_count()
+    except Exception:
+        return c
+    for i in range(min(k, 50)):
+        if c >= limit:
+            break
+        ch = node.get_child_at_index(i)
+        if ch is not None:
+            c += _count(ch, limit - c, depth + 1)
+    return c
+
+
+def do_census(req):
+    """Every accessible app: name, pid, window count and node count (capped at `limit`): a11y doctor."""
+    limit = max(5, min(int(req.get("limit", 40)), 200))
+    out = []
+    for app in _apps(Atspi.get_desktop(0)):
+        try:
+            pid = app.get_process_id()
+        except Exception:
+            pid = 0
+        try:
+            wins = app.get_child_count()
+        except Exception:
+            wins = 0
+        out.append({"app": _name(app), "pid": pid, "windows": wins, "nodes": _count(app, limit)})
+    return {"apps": out}
+
+
 OPS = {"list": do_list, "read": do_read, "click": do_click, "set_text": do_set_text, "focus": do_focus,
-       "focused": do_focused, "boxes": do_boxes, "here": do_here, "at": do_at}
+       "focused": do_focused, "boxes": do_boxes, "here": do_here, "at": do_at, "census": do_census}
 
 
 def handle(req):
