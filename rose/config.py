@@ -170,6 +170,7 @@ DEFAULT_CONFIG = {
     "snap_action": "jarvis",
     "snap_count": 1,
     "fast_commands": "jarvis",
+    "electron_accessibility": True,
 }
 
 _COMMENTS = {
@@ -316,6 +317,8 @@ _COMMENTS = {
     "live_view_min_quality": "Live screen view: minimum JPEG quality (30-90; higher = sharper text, bigger frames)",
     "commands": ('Command presets Rose can run by name (no shell, no arguments), e.g.\n'
                  '# notes-pull = ["git", "-C", "~/notes", "pull"]\n# disk = ["df", "-h", "/"]'),
+    "electron_accessibility": ("open_app/open_project start Chromium/Electron apps (VS Code, Brave, Slack...) with "
+                               "--force-renderer-accessibility + ACCESSIBILITY_ENABLED=1 so ui_* can see them"),
 }
 
 

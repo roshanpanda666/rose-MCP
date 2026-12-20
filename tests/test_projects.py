@@ -42,7 +42,8 @@ def test_list_groups_and_skips(root):
 def test_open_in_code_by_default_with_file(root):
     tmp, calls = root
     projects.open_project("rose", file="server.py")
-    assert calls[-1] == ["/usr/bin/code", str(tmp / "projects/rose-MCP"), str(tmp / "projects/rose-MCP/rose/server.py")]
+    assert calls[-1] == ["/usr/bin/code", "--force-renderer-accessibility", str(tmp / "projects/rose-MCP"),
+                         str(tmp / "projects/rose-MCP/rose/server.py")]  # switch: ui_* can see VS Code
     projects.open_project("pcnhub", app="files")
     assert calls[-1] == ["xdg-open", str(tmp / "work/pcnhub")]
 
@@ -59,4 +60,5 @@ def test_open_path_under_0x_uses_code(root, monkeypatch):
     from rose.tools import files
     monkeypatch.setattr(files, "_resolve", lambda p: tmp / p)
     device.open_path("projects/rose-MCP/rose/server.py")
-    assert calls[-1] == ["/usr/bin/code", str(tmp / "projects/rose-MCP"), str(tmp / "projects/rose-MCP/rose/server.py")]
+    assert calls[-1] == ["/usr/bin/code", "--force-renderer-accessibility", str(tmp / "projects/rose-MCP"),
+                         str(tmp / "projects/rose-MCP/rose/server.py")]  # switch: ui_* can see VS Code

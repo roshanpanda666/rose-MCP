@@ -6,6 +6,9 @@ const os = require("os");
 const fs = require("fs");
 const readline = require("readline");
 
+// Expose the dashboard's UI to AT-SPI on Linux (ROSE's ui_* tools): Chromium builds the tree only when asked.
+app.commandLine.appendSwitch("force-renderer-accessibility");
+
 // The installed ROSE tool's Python (`uv tool install`). uv keeps tools under %APPDATA%\uv\tools on Windows
 // (Scripts\python.exe) and ~/.local/share/uv/tools elsewhere (bin/python).
 function rosePython() {

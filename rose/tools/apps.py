@@ -93,9 +93,27 @@ def open_app(app: str) -> str:
             raise ToolError(f"'{app}' matches several apps: " + ", ".join(f"{c} ({apps[c]})" for c in candidates[:10]))
         else:
             raise ToolError(f"No installed app matches '{app}'. Use list_apps to see what's available.")
+    from rose.tools import a11y
+
+    path = _desktop_path(match)
+    argv = a11y.desktop_exec(path) if path and a11y.enabled() else None
+    if argv and a11y.is_chromium(argv, f"{match} {apps[match]}"):
+        # Chromium/Electron: start it ourselves with its accessibility tree on (gtk-launch can't add a switch)
+        cmd, env = a11y.chromium_launch(argv, f"{match} {apps[match]}")
+        launch_detached(cmd, name=match, env_extra=env)
+        return f"Launched {apps[match]} ({match}) with accessibility on."
     require("gtk-launch", "sudo apt install libgtk-3-bin")
     launch_detached(["gtk-launch", match], name=match)
     return f"Launched {apps[match]} ({match})."
+
+
+def _desktop_path(app_id: str) -> Path | None:
+    """The .desktop file that wins for `app_id` (first app folder that has it, like XDG)."""
+    for d in _APP_DIRS:
+        f = d / f"{app_id}.desktop"
+        if f.is_file():
+            return f
+    return None
 
 
 def open_url(url: str) -> str:

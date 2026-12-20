@@ -52,7 +52,7 @@ UNTRUSTED_TOOLS = {
     "read_file", "search_files", "list_dir", "clipboard_read", "bridge_read", "forge_run", "forge_status",
     "github_my_prs", "github_pr_status", "github_ci_runs", "github_notifications", "list_windows",
     "media_control", "wifi_networks", "bluetooth_devices", "run_command", "take_screenshot", "webcam_capture",
-    "list_apps", "audio_devices", "ui_list", "ui_read", "browser_read", "browser_tabs", "browser_status",
+    "list_apps", "a11y_doctor", "audio_devices", "ui_list", "ui_read", "browser_read", "browser_tabs", "browser_status",
     "browser_bookmarks",
     "agent_browser_status", "agent_browser_open", "agent_browser_snapshot", "agent_browser_click",
     "agent_browser_read", "agent_browser_wait",
