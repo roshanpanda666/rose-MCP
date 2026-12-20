@@ -72,3 +72,48 @@ decoding. Peak memory of a process using the detector: 463 MB.
 
 Captions (Florence-2) are not live. See the note in rose/omniparser.py. Until they are, elements carry the
 OCR words inside them, or no label.
+
+## 3. Voice pipeline
+
+What ROSE had before: speech to text was Groq Whisper (`whisper-large-v3-turbo`, in the cloud). Text to speech
+was Piper (`en_US-lessac-medium`, local, already sentence by sentence). End of turn was a fixed silence rule in
+`rose/wake.py` (1.2 s of quiet after speech). STT and TTS run in the **rose-phone-app** backend. It serves every
+voice client (desktop face, phone web app, Rose Voice widget). So 3a is built there.
+
+### 3a. STT: Parakeet TDT 0.6B v2: done (rose-phone-app, branch `speed-upgrades`, commit d9e74ba)
+
+int8 ONNX via onnx-asr, CPU. All transcription paths try it first. Groq Whisper stays the fallback:
+`STT_ENGINE=groq`, a non-English language, a missing model, or any local error.
+
+| | Per utterance | Source |
+|---|---|---|
+| Before: Groq Whisper | median 702 ms, p90 1178 ms, max 1515 ms (n=64, median 103 KB ≈ 3.2 s of speech) | rose-phone journal, last 14 days |
+| After: Parakeet, normal load (2-3) | 260 ms (3.1 s), 370 ms (4.2 s), 526 ms (6.4 s) | median of 3 |
+| After: Parakeet through `stt_local`, load 8-9 | 604 ms (2.7 s), 634 ms (3.0 s), 796 ms (6.1 s) | median of 5 |
+
+One-time model load: 3.4-4.3 s, on the first voice turn after a restart. Memory: +1.05 GB in rose-phone.
+Accuracy on the synthetic test clips: all words right except "bill" for "build" and "poll" for "pull" in one clip.
+Groq Whisper got its spelling hints (`WHISPER_PROMPT`); Parakeet has none.
+
+### 3b. TTS: Kokoro-82M: skipped (slower than what ROSE already has)
+
+Same sentence ("Sure, I've opened VS Code on your second screen.", 2.8 s of audio), CPU, 4 threads:
+
+| Engine | Time to make the audio |
+|---|---|
+| Piper (current, rose-phone) | 170 ms (5 chars: 65 ms; 101 chars: 474 ms) |
+| Kokoro int8 | 2533 ms |
+| Kokoro fp16 | 2522 ms |
+| Kokoro fp32 | 2678 ms |
+| (any Kokoro, 8 threads) | 3091-3467 ms |
+
+Kokoro runs at about real time on this CPU, so the first sentence would start about 15x later than with Piper.
+Sentence-by-sentence streaming is already in place with Piper. Kokoro sounds better, but it would only be
+faster on a GPU.
+
+### 3c. End-of-turn: LiveKit turn detector: not built (licence)
+
+The LiveKit Model License says: "you may use these LiveKit models freely but can only use them together with
+the LiveKit Agents framework. You cannot use the LiveKit models on a standalone basis or with any other
+frameworks." ROSE's VAD is not LiveKit Agents, so the model can't be used here. Only its README and LICENSE
+were downloaded. Before for reference: a fixed 1.2 s silence ends a turn (`wake.record_until_quiet`, quiet_s).

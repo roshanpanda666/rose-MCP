@@ -119,3 +119,14 @@ def test_models_cli_lists_ocr(capsys):
     assert "ocr" in capsys.readouterr().out
     assert models.cli("fetch", "nope") == 1
 
+
+def test_models_stt_entry_reports_files(tmp_path, monkeypatch):
+    from rose import config, models
+    monkeypatch.setattr(config, "ROSE_HOME", tmp_path)
+    e = next(x for x in models.entries() if x.name == "stt")
+    assert e.status() == "model missing" and "app.stt_local fetch" in e.fetch()
+    d = tmp_path / "models" / models.STT_DIR_NAME
+    d.mkdir(parents=True)
+    for f in models.STT_FILES:
+        (d / f).write_bytes(b"x")
+    assert e.status().startswith("ready")

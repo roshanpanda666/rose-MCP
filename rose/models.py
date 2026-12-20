@@ -42,7 +42,25 @@ def _omniparser() -> Entry:
                  status, omniparser.fetch_models)
 
 
-REGISTRY: list[Callable[[], Entry]] = [_ocr, _omniparser]
+STT_DIR_NAME = "parakeet-tdt-0.6b-v2-int8"
+STT_FILES = ("encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt")
+
+
+def _stt() -> Entry:
+    """Speech to text runs in the rose-phone backend (it serves every voice client); ROSE only reports it."""
+    from rose.config import ROSE_HOME
+    d = ROSE_HOME / "models" / STT_DIR_NAME
+
+    def status() -> str:
+        return "ready (used by rose-phone)" if all((d / f).is_file() for f in STT_FILES) else "model missing"
+
+    def fetch() -> str:
+        return ("Parakeet is loaded by the rose-phone backend. Download it there: "
+                "cd ~/0x/projects/rose-phone-app/backend && uv run python -m app.stt_local fetch")
+    return Entry("stt", "Parakeet TDT 0.6B v2 int8 (620 MB): voice input in rose-phone", status, fetch)
+
+
+REGISTRY: list[Callable[[], Entry]] = [_ocr, _omniparser, _stt]
 
 
 def entries() -> list[Entry]:
