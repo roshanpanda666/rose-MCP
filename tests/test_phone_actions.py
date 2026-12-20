@@ -205,3 +205,29 @@ def test_voice_note_needs_kokoro(ph, monkeypatch, tmp_path):
     with pytest.raises(ToolError, match="setup_kokoro.sh"):
         A.phone_voice_note("rahul sharma", "on my way", confirm=True)
     assert not any("android.intent.action.SEND" in c for c in ph)
+
+
+def _button(label, pkg, rid=""):
+    return {"text": label, "desc": "", "id": rid, "cls": "Button", "clickable": True, "pkg": pkg,
+            "x": 800, "y": 1500, "x1": 700, "x2": 900}
+
+
+def test_voice_note_presses_the_share_dialog(vn, monkeypatch):
+    shell, noted, _ = vn
+    screens = iter([[_button("Cancel", "com.whatsapp"), _button("Send", "com.whatsapp", "android:id/button1")],
+                    _chat("Rahul Sharma", _now_desc())])
+    monkeypatch.setattr(A, "_ui", lambda: next(screens))
+    msg = A.phone_voice_note("rahul sharma", "on my way", confirm=True)
+    assert "pressed 'Send'" in msg and noted
+    assert [c for c in shell if c[:2] == ("input", "tap")] == [("input", "tap", "800", "1500")]
+
+
+def test_voice_note_never_presses_send_in_another_app_or_the_chat(vn, monkeypatch):
+    shell, noted, _ = vn
+    for screen in ([_button("Send", "com.anthropic.aibo")],
+                   _chat("Rahul Sharma", "You, audio message, 5 seconds, 3:07\u202fam, read")
+                   + [_button("", "com.whatsapp", "com.whatsapp:id/send")]):
+        monkeypatch.setattr(A, "_ui", lambda s=screen: s)
+        monkeypatch.setattr(A.time, "monotonic", iter(range(0, 1000, 20)).__next__)
+        assert "Don't send it again" in A.phone_voice_note("rahul sharma", "on my way", confirm=True)
+    assert not any(c[:2] == ("input", "tap") for c in shell) and noted == []

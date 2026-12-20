@@ -372,6 +372,27 @@ def _voice_note_in_chat(nodes: list[dict], name: str, sent_at: float) -> bool:
     return (int(stamp.group(1)), int(stamp.group(2))) in ok
 
 
+# Buttons that finish a share without sending anything else: a system share sheet / "Send to X?" dialog, or
+# WhatsApp's preview screen. Roshan saw one of these after phone_voice_note on 2026-12-20 and had to press it.
+_SHARE_CONFIRM = {"ok", "send", "share", "share now", "send now"}
+_SHARE_PKGS = ("com.whatsapp", "android", "com.android.intentresolver", "com.android.systemui")
+
+
+def _share_confirm(nodes: list[dict], name: str) -> dict | None:
+    """The OK/Send/Share button of a dialog that stands between the shared clip and the chat, else None.
+    Never in an open chat (its Send button sends the typed text) and never in another app."""
+    if any(n["id"].endswith("conversation_contact_name") for n in nodes):
+        return None
+    targets = _SHARE_CONFIRM | {f"send to {name.lower()}"}
+    for n in nodes:
+        if n["pkg"] not in _SHARE_PKGS:
+            continue
+        label = (n["text"] or n["desc"]).strip().lower()
+        if label in targets or (n["pkg"] == "com.whatsapp" and n["id"].rsplit("/", 1)[-1] == "send"):
+            return n
+    return None
+
+
 def phone_voice_note(who: str, text: str, confirm: bool = False) -> str:
     """WhatsApp voice note to ONE person in Rose's voice saying `text` (the user's own words, never empty).
     Contact exactly as said, or a number; no groups, never a similar name. Needs confirm=true."""
@@ -394,13 +415,26 @@ def phone_voice_note(who: str, text: str, confirm: bool = False) -> str:
                  "--eu", "android.intent.extra.STREAM", uri, "--es", "jid", f"{number.lstrip('+')}@s.whatsapp.net",
                  "--grant-read-uri-permission", "-p", "com.whatsapp")
     time.sleep(1.0)
+    taps = []
 
     def seen(nodes):
         if any("not on whatsapp" in t or "isn't on whatsapp" in t for t in (n["text"].lower() for n in nodes)):
             return "notwa"
-        return _voice_note_in_chat(nodes, name, sent_at)
+        if _voice_note_in_chat(nodes, name, sent_at):
+            return True
+        button = _share_confirm(nodes, name) if len(taps) < 2 else None  # share sheet, then maybe "Send to X?"
+        if button:
+            _tap(button)
+            taps.append((button["text"] or button["desc"]).strip())
+            time.sleep(0.8)
+        return None
 
-    got = _wait_ui(seen, 10)
+    got = _wait_ui(seen, 12)
+    if not got and taps:  # after the tap WhatsApp may go back to the last app: open the chat (sends nothing)
+        phone._shell("am", "start", "-a", "android.intent.action.VIEW", "-d",
+                     f"https://api.whatsapp.com/send?phone={number.lstrip('+')}", "-p", "com.whatsapp")
+        time.sleep(1.0)
+        got = _wait_ui(lambda nodes: _voice_note_in_chat(nodes, name, sent_at), 8)
     if got == "notwa":
         raise ToolError(f"{name} ({number}) isn't on WhatsApp. Nothing was sent.")
     if not got:
@@ -408,4 +442,5 @@ def phone_voice_note(who: str, text: str, confirm: bool = False) -> str:
                 "Don't send it again: check the phone first.")
     from rose import whatsapp_autoreply  # the user's own words: Rose's WhatsApp inbox and auto-reply should know
     whatsapp_autoreply.note_sent(name, number, f"[voice note] {text}")
-    return f"Sent {name} ({number}) a WhatsApp voice note in Rose's voice: \"{text[:120]}\"."
+    pressed = f" (pressed {', '.join(repr(t) for t in taps)} on the phone)" if taps else ""
+    return f"Sent {name} ({number}) a WhatsApp voice note in Rose's voice{pressed}: \"{text[:120]}\"."
