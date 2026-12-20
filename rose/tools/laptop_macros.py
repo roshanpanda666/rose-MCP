@@ -588,3 +588,7 @@ def laptop_macro(macro: str, target: str = "", text: str = "", query: str = "", 
         raise ToolError(f"{name} {m.confirm}" + (f" [{bits}]" if bits else "")
                         + ". If the user asked for it, call again with confirm=true.")
     return m.fn(target=target, text=text, query=query, value=value, project=project, confirm=confirm)
+
+
+# second batch of macros registers itself into MACROS
+from rose.tools import laptop_macros_extra  # noqa: E402,F401

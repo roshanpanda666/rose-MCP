@@ -1144,3 +1144,7 @@ def phone_macro(macro: str, who: str = "", text: str = "", query: str = "", app:
         raise ToolError(f"{name}{target} {m.confirm}" + (f" [{bits}]" if bits else "") +
                         ". If the user asked for it, call again with confirm=true.")
     return m.fn(who=who, text=text, query=query, app=app, mode=mode, value=value, time=time, confirm=confirm)
+
+
+# second batch of macros registers itself into MACROS
+from rose.tools import phone_macros_extra  # noqa: E402,F401

@@ -143,3 +143,102 @@ def test_laptop_confirm_and_dispatch(monkeypatch):
                                                                                                maximize)) or "ok")
     L.laptop_macro("to_monitor", target="Visual Studio Code", value="1")
     assert seen == [("Visual Studio Code", 1, True)]
+
+
+# ---------------- second batch ----------------
+
+from rose.tools import laptop_macros_extra as LX  # noqa: E402
+from rose.tools import phone_macros_extra as PX  # noqa: E402
+
+
+def test_counts_grew():
+    assert len(M.MACROS) >= 140 and len(L.MACROS) >= 140
+
+
+def test_calc_is_safe():
+    assert PX.calc("18% of 2450").endswith("= 441.0")
+    assert PX.calc("2 x (3+4)").endswith("= 14")
+    with pytest.raises(ToolError, match="Only numbers"):
+        PX.calc("__import__('os').system('id')")
+    with pytest.raises(ToolError, match="too big"):
+        PX.calc("9**999999")
+
+
+def test_currency_parse(monkeypatch):
+    monkeypatch.setattr(PX, "_http_json", lambda url: {"rates": {"INR": 85.0}, "time_last_update_utc": "x"})
+    assert PX.currency("100 usd to inr").startswith("100 USD = 8,500.00 INR")
+    with pytest.raises(ToolError, match="100 usd to inr"):
+        PX.currency("lots of money")
+
+
+def test_time_in():
+    assert "Asia/Kolkata" in PX.time_in("Bhubaneswar") and "Europe/London" in PX.time_in("london")
+
+
+def test_settings_page_and_dial(ph):
+    shell, _ = ph
+    M.phone_macro("settings_page", value="bluetooth")
+    assert shell[-1] == ("am", "start", "-a", "android.settings.BLUETOOTH_SETTINGS")
+    M.phone_macro("dial", who="sunil")  # opens the dialer, never calls: no confirm needed
+    assert shell[-1][-2:] == ("-d", "tel:+919000000101") and "android.intent.action.DIAL" in shell[-1]
+    with pytest.raises(ToolError, match="confirm=true"):
+        M.phone_macro("end_call")
+
+
+def test_latest_otp(ph, monkeypatch):
+    import datetime as dt
+    now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    monkeypatch.setattr(PX, "m_read_sms", lambda value="": {"sms": [
+        {"from": "AX-BANK", "body": "Your OTP is 482913. Do not share.", "at": now}]})
+    assert M.phone_macro("latest_otp")["otp"] == "482913"
+
+
+@pytest.fixture
+def spawned(monkeypatch):
+    calls = []
+    monkeypatch.setattr(LX, "_spawn", lambda cmd, cwd=None: calls.append((cmd, cwd)))
+    return calls
+
+
+def test_folder_file_and_ghostty(spawned, tmp_path):
+    f = tmp_path / "notes.md"
+    f.write_text("x")
+    L.laptop_macro("open_folder", target=str(tmp_path))
+    L.laptop_macro("edit_file", target=str(f))
+    L.laptop_macro("ghostty_open", target=str(tmp_path))
+    L.laptop_macro("ghostty_open", target=str(f))
+    assert spawned[0][0] == ["thunar", str(tmp_path)]
+    assert spawned[1][0] == ["code", str(f)]
+    assert spawned[2][0][:2] == ["ghostty", f"--working-directory={tmp_path}"]
+    assert spawned[2][0][-1] == f"thunar {tmp_path} & exec bash"
+    assert spawned[3][0][-1] == f"code {f}; exec bash"
+    import subprocess
+    for cmd, _ in spawned[2:4]:
+        assert subprocess.run(["bash", "-n", "-c", cmd[-1]]).returncode == 0  # valid shell
+    with pytest.raises(ToolError, match="is a file"):
+        L.laptop_macro("open_folder", target=str(f))
+
+
+def test_obsidian_vault_registers_new_folder(spawned, tmp_path, monkeypatch):
+    cfg = tmp_path / "obsidian.json"
+    cfg.write_text('{"vaults": {"a": {"path": "/old"}}}')
+    monkeypatch.setattr(LX, "OBSIDIAN_JSON", cfg)
+    monkeypatch.setattr(LX, "_obsidian_running", lambda: False)
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    assert "newly registered" in L.laptop_macro("obsidian_vault", target=str(vault))
+    import json
+    assert str(vault) in [v["path"] for v in json.loads(cfg.read_text())["vaults"].values()]
+    assert spawned[-1][0][0] == "xdg-open" and spawned[-1][0][1].startswith("obsidian://open?path=")
+    monkeypatch.setattr(LX, "_obsidian_running", lambda: True)
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(ToolError, match="Obsidian is running"):
+        L.laptop_macro("obsidian_vault", target=str(other))
+    assert "Opened" in L.laptop_macro("obsidian_vault", target=str(vault))  # known vault: fine while running
+
+
+def test_new_sensitive_macros_need_confirm():
+    for name in ("trash", "empty_trash", "kill_port", "restart", "shutdown", "run_task", "airplane"):
+        with pytest.raises(ToolError, match="confirm=true"):
+            L.laptop_macro(name, target="x", value="1", text="x")
