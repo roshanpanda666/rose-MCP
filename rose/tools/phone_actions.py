@@ -36,7 +36,12 @@ _BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 # ---------------- screen tree ----------------
 
 def _ui() -> list[dict]:
-    """Every element on the phone screen (uiautomator dump)."""
+    """Every element on the phone screen: through Portal while phone Jarvis is on (about 2x faster), else
+    uiautomator dump."""
+    from rose.tools import phone_jarvis
+    nodes = phone_jarvis.read_nodes()
+    if nodes is not None:
+        return nodes
     raw = phone._adb("exec-out", "uiautomator", "dump", "/dev/tty", timeout=20)
     xml = raw[raw.find("<?xml"):raw.rfind(">") + 1] if "<?xml" in raw else ""
     if not xml:

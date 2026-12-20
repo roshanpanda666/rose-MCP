@@ -118,7 +118,7 @@ the LiveKit Agents framework. You cannot use the LiveKit models on a standalone 
 frameworks." ROSE's VAD is not LiveKit Agents, so the model can't be used here. Only its README and LICENSE
 were downloaded. Before for reference: a fixed 1.2 s silence ends a turn (`wake.record_until_quiet`, quiet_s).
 
-## 5. Phone UI tree: droidrun Portal: not built yet (could not be measured)
+## 5. Phone UI tree: droidrun Portal: built as on-demand "phone Jarvis" (branch `phone-jarvis`)
 
 Before, from ROSE's call log (`uiautomator dump` over ADB):
 
@@ -127,14 +127,45 @@ Before, from ROSE's call log (`uiautomator dump` over ADB):
 | phone_ui_list | 160 | 3367 ms | 7118 ms |
 | phone_click_text (dump + tap) | 81 | 3064 ms | 4437 ms |
 
-The upgrade said to add Portal only if it is clearly faster. That needs a measurement on the real phone. The
-phone was offline during this work (no ADB device; Tailscale unreachable), and the Portal app isn't
-installed. So nothing was added, and phone_ui_list, fingerprint approvals and phone guards are unchanged.
+Head-to-head on 2026-12-20, phone Nothing Phone (2a) (A142, Android 16) over wireless ADB (bare `adb shell true`
+round trip 27 ms). Portal v1.1.0 (`com.mobilerun.portal`) from droidrun's GitHub release
+(`droidrun/mobilerun-portal`, sha256 `73a97bcd…e54` matches the release digest). Each sample is one full round trip
+plus parsing into the labelled-node list `phone_ui_list` builds: `adb exec-out uiautomator dump /dev/tty` versus
+`adb shell content query --uri content://com.mobilerun.portal/a11y_tree_full`. 10 samples per method per screen,
+interleaved, after one warm-up each. Script: `scripts/bench_phone_portal.py`.
 
-To evaluate it:
-1. Install the Portal APK on the phone.
-2. Turn on its accessibility service by hand in Android settings.
-3. Connect the phone, and time Portal's tree read against `uiautomator dump` on the same screens.
+| Screen | n | uiautomator median | uiautomator p90 | Portal median | Portal p90 |
+|---|---|---|---|---|---|
+| Claude app | 10 | 2317 ms | 2564 ms | 1180 ms | 1500 ms |
+| Home launcher | 10 | 3339 ms | 4223 ms | 1333 ms | 1542 ms |
+| Settings | 10 | 2313 ms | 3063 ms | 1158 ms | 1335 ms |
+| Chrome | 10 | 4480 ms | 5703 ms | 1374 ms | 1456 ms |
+| Contacts | 10 | 2317 ms | 2633 ms | 1194 ms | 1259 ms |
+| **All** | 50 | **2435 ms** | **4534 ms** | **1241 ms** | **1501 ms** |
 
-Portal is an always-on accessibility service: it can read every screen, banking and password fields included.
-Leave its network server off and read it only over ADB.
+Portal was faster on every screen: 2.0x at the median and 3.0x at p90, and its spread is much tighter. Both
+methods returned the same labels (on the home screen, 66 and 66, all identical in a same-moment read). ADB costs
+about 27 ms, so most of Portal's ~1.2 s is the `content` command starting on the phone.
+
+Through the real tool (`phone_ui_list`, home screen): 3717 ms with phone Jarvis off (uiautomator), and 1920, 1347
+and 1289 ms with it on (Portal), with the same 66 labels. Switching phone Jarvis on takes about 4.7 s, mostly
+waiting for the accessibility service to start.
+
+What was built: Portal is used only while phone Jarvis is on.
+- `jarvis_start(device="phone")` adds Portal's service to the phone's enabled accessibility services over ADB.
+  It keeps the other services (KDE Connect), switches Portal's HTTP and WebSocket servers off, and hides its overlay.
+- `jarvis_stop(device="phone")` removes only Portal's service.
+- rose-watch also turns phone Jarvis off after 30 minutes with no phone reads, and at once in lost-phone mode. A
+  stop that can't reach the phone is retried every 10 s.
+- While phone Jarvis is on, `phone_actions._ui()` (phone_ui_list, phone_click_text, phone_screenshot, WhatsApp
+  read-backs) reads through Portal. If Portal's tree has no text (games, canvas apps), the screen is read with
+  local RapidOCR of a screen capture (about 0.4 to 0.6 s warm, plus about 0.25 s for the capture).
+- While it is off, or if Portal doesn't answer, the old `uiautomator dump` path runs unchanged.
+- Portal being on in Android settings without phone Jarvis is ignored.
+- Fingerprint approvals and phone guards are unchanged. The phone mode goes through the existing `jarvis_start` /
+  `jarvis_stop` tools, so it keeps their rules, and the reads are still the gated `phone_ui_list` & co. Phone
+  Jarvis never counts as a laptop Jarvis session, so it doesn't turn on routine-tool-free mode.
+
+Portal's ContentProvider answers only the ADB shell (uid 2000), root and Portal itself
+(`ContentProviderAccessPolicy`), so other apps on the phone can't read it. While its service is on, it can read
+every screen, banking and password fields included. Keep it off except during phone Jarvis.
