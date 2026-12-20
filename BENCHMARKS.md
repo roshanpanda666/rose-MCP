@@ -117,3 +117,24 @@ The LiveKit Model License says: "you may use these LiveKit models freely but can
 the LiveKit Agents framework. You cannot use the LiveKit models on a standalone basis or with any other
 frameworks." ROSE's VAD is not LiveKit Agents, so the model can't be used here. Only its README and LICENSE
 were downloaded. Before for reference: a fixed 1.2 s silence ends a turn (`wake.record_until_quiet`, quiet_s).
+
+## 5. Phone UI tree: droidrun Portal: not built yet (could not be measured)
+
+Before, from ROSE's call log (`uiautomator dump` over ADB):
+
+| Tool | n | Median | p90 |
+|---|---|---|---|
+| phone_ui_list | 160 | 3367 ms | 7118 ms |
+| phone_click_text (dump + tap) | 81 | 3064 ms | 4437 ms |
+
+The upgrade said to add Portal only if it is clearly faster. That needs a measurement on the real phone. The
+phone was offline during this work (no ADB device; Tailscale unreachable), and the Portal app isn't
+installed. So nothing was added, and phone_ui_list, fingerprint approvals and phone guards are unchanged.
+
+To evaluate it:
+1. Install the Portal APK on the phone.
+2. Turn on its accessibility service by hand in Android settings.
+3. Connect the phone, and time Portal's tree read against `uiautomator dump` on the same screens.
+
+Portal is an always-on accessibility service: it can read every screen, banking and password fields included.
+Leave its network server off and read it only over ADB.
