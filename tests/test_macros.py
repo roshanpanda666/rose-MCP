@@ -132,6 +132,8 @@ def test_sensitive_rules():
     assert sensitive.reason("phone_macro", {"macro": "navigate"}) is None
     assert sensitive.reason("laptop_macro", {"macro": "kill"}) == sensitive.RISK
     assert sensitive.reason("laptop_macro", {"macro": "volume"}) is None
+    assert sensitive.reason("laptop_macro", {"macro": "empty_trash"}) == sensitive.DELETE
+    assert sensitive.reason("phone_macro", {"macro": "whatsapp_call"}) == sensitive.SEND
 
 
 def test_laptop_confirm_and_dispatch(monkeypatch):

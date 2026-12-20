@@ -66,11 +66,11 @@ ARG_RULES: tuple[ArgRule, ...] = (
     ArgRule(frozenset({"whatsapp_memory"}), ("action",), r"^forget$", DELETE),
     # one-call macros: the ones that send, call, share or delete are as sensitive as the tools they wrap
     ArgRule(frozenset({"phone_macro"}), ("macro",),
-            r"^(message|text|call|video_call|reply_last|send_location|share_photo)$", SEND),
+            r"^(message|text|call|video_call|whatsapp_call|reply_last|send_location|share_photo)$", SEND),
     ArgRule(frozenset({"phone_macro"}), ("macro",), r"^(delete_contact|block_number|notifications_clear)$", DELETE),
     ArgRule(frozenset({"laptop_macro"}), ("macro",), r"^(whatsapp_send|hand_to_claude)$", SEND),
-    ArgRule(frozenset({"laptop_macro"}), ("macro",), r"^(downloads_sort)$", DELETE),
-    ArgRule(frozenset({"laptop_macro"}), ("macro",), r"^(kill|suspend|rose_restart|run_tests)$", RISK),
+    ArgRule(frozenset({"laptop_macro"}), ("macro",), r"^(downloads_sort|trash|empty_trash)$", DELETE),
+    ArgRule(frozenset({"laptop_macro"}), ("macro",), r"^(kill|kill_port|suspend|restart|shutdown|logout|rose_restart|run_tests|run_task)$", RISK),
 )
 
 
