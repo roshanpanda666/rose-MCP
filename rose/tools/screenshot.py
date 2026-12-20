@@ -202,8 +202,46 @@ def _open(source: str | PILImage) -> PILImage:
     return source
 
 
+def preview_side() -> int:
+    """Longest side of the screenshot preview sent to the model (config screenshot_preview_side).
+    Image tokens grow with area: 1568px ~1.8k tokens, 1280px ~1.2k, 1024px ~0.8k."""
+    from rose.config import load_config
+    try:
+        return max(512, min(int(load_config().get("screenshot_preview_side", 1280) or 1280), MAX_SIDE))
+    except (TypeError, ValueError):
+        return MAX_SIDE
+
+
+def _draw_pointer(img: PILImage, px: float, py: float) -> None:
+    """Mark the mouse pointer on a preview (screen grabs don't include the cursor): a red ring + crosshair."""
+    from PIL import ImageDraw
+
+    if not (0 <= px < img.width and 0 <= py < img.height):
+        return
+    d = ImageDraw.Draw(img)
+    r = max(6, img.width // 160)
+    d.ellipse((px - r, py - r, px + r, py + r), outline=(255, 0, 0), width=2)
+    d.line((px - 2 * r, py, px - r // 2, py), fill=(255, 0, 0), width=2)
+    d.line((px + r // 2, py, px + 2 * r, py), fill=(255, 0, 0), width=2)
+    d.line((px, py - 2 * r, px, py - r // 2), fill=(255, 0, 0), width=2)
+    d.line((px, py + r // 2, px, py + 2 * r), fill=(255, 0, 0), width=2)
+
+
+def pointer_note(ptr: tuple[int, int] | None) -> str:
+    """'Pointer at screen (x, y) = preview (px, py).' using the last preview mapping."""
+    if not ptr:
+        return ""
+    m = last_mapping
+    note = f"Mouse pointer at screen ({ptr[0]}, {ptr[1]})"
+    if m:
+        px, py = (ptr[0] - m.offset_x) / m.scale, (ptr[1] - m.offset_y) / m.scale
+        if 0 <= px <= m.width and 0 <= py <= m.height:
+            note += f" = preview ({px:.0f}, {py:.0f}), marked with a red ring"
+    return note + "."
+
+
 def preview_jpeg(source: str | PILImage, monitor: int | None = None, quality: int = 80,
-                 rect: Rect | None = None) -> tuple[bytes, str]:
+                 rect: Rect | None = None, pointer: tuple[int, int] | None = None) -> tuple[bytes, str]:
     """Downscaled JPEG of a screenshot (a path or an image; optionally cropped to a monitor or rect).
 
     Records the preview -> screen mapping and returns (jpeg bytes, a note describing it)."""
@@ -218,9 +256,12 @@ def preview_jpeg(source: str | PILImage, monitor: int | None = None, quality: in
     else:
         img = img.copy()  # thumbnail() works in place; never touch the caller's image
     full_w = img.width
-    img.thumbnail((MAX_SIDE, MAX_SIDE))
+    side = preview_side()
+    img.thumbnail((side, side))
     scale = full_w / img.width
     last_mapping = Mapping(ox, oy, scale, img.width, img.height)
+    if pointer is not None:
+        _draw_pointer(img, (pointer[0] - ox) / scale, (pointer[1] - oy) / scale)
     buf = BytesIO()
     img.save(buf, format="JPEG", quality=quality, optimize=True)
     note = (f"Preview is {img.width}x{img.height}px (1 preview px = {scale:.3f} screen px"
@@ -237,19 +278,131 @@ def _window_line(wins: list[dict], ox: int, width: int | None) -> str:
                                    for x in on_screen)
 
 
-def _ocr(img: PILImage, max_chars: int) -> str:
+# Remote desktop / VM viewers: their text is a scaled, JPEG-compressed picture (and their windows expose no
+# accessibility text), so plain OCR comes out garbled. These windows get the enhanced read (_ocr_remote).
+REMOTE_VIEWERS = re.compile(
+    r"remmina|vncviewer|tigervnc|tightvnc|realvnc|\bvnc\b|xfreerdp|wlfreerdp|sdl-freerdp|freerdp|rdesktop|"
+    r"anydesk|teamviewer|rustdesk|nomachine|nxplayer|x2go|virt-viewer|remote-viewer|spice|vmware|virtualbox|"
+    r"\bvbox|qemu|gnome-boxes|parsec|moonlight|krdc|vinagre|gnome-connections|chrome remote desktop|"
+    r"remote desktop|guacamole|citrix|wfica|horizon client|\brdp\b", re.IGNORECASE)
+
+
+def is_remote_viewer(win: dict | None) -> bool:
+    return bool(win) and bool(REMOTE_VIEWERS.search(f"{win.get('app', '')} {win.get('title', '')}"))
+
+
+def _tess_lines(img: PILImage, psm: str) -> tuple[list[str], float]:
+    """(text lines, mean word confidence) from tesseract's TSV output."""
     buf = BytesIO()
-    img.convert("L").save(buf, format="PNG", compress_level=1)
+    img.save(buf, format="PNG", compress_level=1)
+    tsv = subprocess.run(["tesseract", "stdin", "stdout", "--psm", psm, "--dpi", "300", "-l", "eng",
+                          "-c", "preserve_interword_spaces=1", "tsv"], input=buf.getvalue(),
+                         capture_output=True, timeout=60).stdout.decode(errors="replace")
+    lines: dict[tuple, list[str]] = {}
+    confs = []
+    for row in tsv.splitlines()[1:]:
+        f = row.split("\t")
+        if len(f) < 12 or not f[11].strip():
+            continue
+        try:
+            conf = float(f[10])
+        except ValueError:
+            continue
+        if conf < 0:
+            continue
+        confs.append(conf)
+        if conf >= 30:
+            lines.setdefault((f[2], f[3], f[4]), []).append(f[11].strip())
+    return [" ".join(ws) for ws in lines.values()], (sum(confs) / len(confs) if confs else 0.0)
+
+
+def enhance_remote(img: PILImage) -> tuple[PILImage, float]:
+    """(grayscale image prepared for OCR, scale factor): 2x Lanczos upscale, contrast stretched, JPEG ringing
+    smoothed with a 3x3 median. Picked on synthetic remote-desktop text (small fonts, downscaled, JPEG q25-40):
+    word accuracy 57% -> 87% on average, 19% -> 75% on the worst case (3x/4x and sharpening scored lower)."""
+    from PIL import Image, ImageFilter, ImageOps
+
+    gray = img.convert("L")
+    scale = 2.0
+    big = gray.resize((round(gray.width * scale), round(gray.height * scale)), Image.LANCZOS)
+    return ImageOps.autocontrast(big, cutoff=1).filter(ImageFilter.MedianFilter(3)), scale
+
+
+def _ocr_remote(img: PILImage) -> str:
+    """Enhanced OCR for remote desktop / VM windows: enhance_remote(), then a block read (psm 6)."""
+    big, _ = enhance_remote(img)
+    lines, _ = _tess_lines(big, "6")
+    return "\n".join(line.strip() for line in lines if len(line.strip()) > 1)
+
+
+OCR_CACHE_S = 30.0  # same pixels within this long: reuse the OCR text instead of running tesseract again
+_ocr_cache: dict[str, tuple[float, str]] = {}
+_ocr_cache_lock = threading.Lock()
+
+
+def _ocr(img: PILImage, max_chars: int, remote: bool = False) -> str:
+    """OCR text block for screen_text/screen_ocr, cached by a digest of the pixels: asking about an unchanged
+    screen again costs ~5 ms instead of a tesseract run (1-3 s)."""
+    import hashlib
+
+    key = hashlib.blake2b(img.convert("L").tobytes(), digest_size=16).hexdigest() + f":{int(remote)}:{max_chars}"
+    now = time.monotonic()
+    with _ocr_cache_lock:
+        hit = _ocr_cache.get(key)
+        if hit and now - hit[0] < OCR_CACHE_S:
+            return hit[1]
+    text = _ocr_uncached(img, max_chars, remote)
+    with _ocr_cache_lock:
+        for k in [k for k, (t, _) in _ocr_cache.items() if now - t >= OCR_CACHE_S] + \
+                (list(_ocr_cache)[:1] if len(_ocr_cache) >= 8 else []):
+            _ocr_cache.pop(k, None)
+        _ocr_cache[key] = (now, text)
+    return text
+
+
+_SPACES = re.compile(r"[ \t]{2,}")
+
+
+def clean_ocr(text: str) -> str:
+    """Drop OCR noise lines that cost tokens and say nothing: single characters, lines of mostly symbols with no
+    digit (borders and icons read as "| = —", "@ © ~"), the same line again right after itself; squeeze runs of
+    spaces. Short numbers ("5%", "€9") stay."""
+    out: list[str] = []
+    for line in text.splitlines():
+        line = _SPACES.sub(" ", line.strip())
+        alnum = sum(ch.isalnum() for ch in line)
+        if len(line) < 2 or not alnum:
+            continue
+        if alnum < 0.4 * len(line.replace(" ", "")) and not any(ch.isdigit() for ch in line):
+            continue
+        if out and out[-1] == line:
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _ocr_uncached(img: PILImage, max_chars: int, remote: bool = False) -> str:
+    if remote:
+        text = clean_ocr(_ocr_remote(img))
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n…(more text on screen)"
+        return "Visible text (enhanced OCR for a remote desktop, may contain errors):\n" + (text or "(none detected)")
+    gray = img.convert("L")
+    if gray.width < 900:  # small crop: enlarge so letters reach a size tesseract reads reliably
+        from PIL import Image
+        gray = gray.resize((gray.width * 2, gray.height * 2), Image.LANCZOS)
+    buf = BytesIO()
+    gray.save(buf, format="PNG", compress_level=1)
     ocr = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "3", "-l", "eng"], input=buf.getvalue(),
                          capture_output=True, timeout=30).stdout.decode(errors="replace")
-    text = "\n".join(line.strip() for line in ocr.splitlines() if len(line.strip()) > 1)
+    text = clean_ocr(ocr)
     if len(text) > max_chars:
         text = text[:max_chars] + "\n…(more text on screen)"
     return "Visible text (OCR, may contain errors):\n" + (text or "(none detected)")
 
 
 def screen_text(source: str | PILImage, monitor: int | None = None, max_chars: int = 4000,
-                rect: Rect | None = None, windows: list[dict] | None = None) -> str:
+                rect: Rect | None = None, windows: list[dict] | None = None, remote: bool = False) -> str:
     """Text version of a screenshot for clients that can't see images (e.g. Claude voice mode):
     the open windows on that screen (active one marked) and OCR of what's visible."""
     if rect is None and monitor is not None:
@@ -268,7 +421,7 @@ def screen_text(source: str | PILImage, monitor: int | None = None, max_chars: i
             img = _open(source)
             if w is not None:
                 img = img.crop(_clamp(img, (ox, oy, w, h)))
-            lines.append(_ocr(img, max_chars))
+            lines.append(_ocr(img, max_chars, remote=remote))
         except Exception as e:
             lines.append(f"(OCR failed: {type(e).__name__})")
     return "SCREEN AS TEXT\n" + "\n".join(lines)
@@ -281,8 +434,10 @@ def snapshot(include_image: bool = True, monitor: int | None = None, include_tex
     One capture, one window query; the PNG save, preview and OCR run in parallel."""
     from mcp.server.mcpserver import Image
 
+    from rose.jarvis import pointer
     wins = _windows_or_none()
     rect, label = resolve_area(area, monitor, windows=wins)
+    ptr = pointer()
     img = _grab_x11()
     with ThreadPoolExecutor(max_workers=3) as pool:
         if img is None:  # Wayland / no XCB: external tool writes the PNG, then load it once
@@ -292,8 +447,11 @@ def snapshot(include_image: bool = True, monitor: int | None = None, include_tex
         else:
             path = str(_new_path())
             saved = pool.submit(img.save, path, format="PNG", compress_level=1)
-        prev = pool.submit(preview_jpeg, img, None, 80, rect) if include_image else None
-        text = pool.submit(screen_text, img, None, 4000, rect, wins or []) if include_text else None
+        prev = pool.submit(preview_jpeg, img, None, 80, rect, ptr) if include_image else None
+        # With the image attached the OCR text is a helper, not the only view: keep it shorter.
+        act = next((w for w in wins or [] if w.get("active")), None)
+        text = pool.submit(screen_text, img, None, 1500 if include_image else 4000, rect, wins or [],
+                           is_remote_viewer(act)) if include_text else None
         if saved is not None:
             saved.result()
         out: list = []
@@ -305,6 +463,9 @@ def snapshot(include_image: bool = True, monitor: int | None = None, include_tex
             out.append(f"Saved screenshot to {path} (text below covers {label}).")
         if text is not None:
             out.append(text.result())
+    note = pointer_note(ptr)
+    if note:
+        out.append(note)
     return out
 
 
@@ -314,9 +475,16 @@ def screen_frame(monitor: int | None = None, max_side: int = 1280, quality: int 
 
     from rose.config import load_config
 
-    cfg = load_config()  # floors: the phone app asks for small, soft frames; the server sharpens them
-    max_side = max(320, min(max(int(max_side), int(cfg.get("live_view_min_side", 1920))), 1920))
-    quality = max(30, min(max(int(quality), int(cfg.get("live_view_min_quality", 75))), 90))
+    from rose import output
+
+    cfg = load_config()
+    if output.full_images():  # floors: the phone app asks for small, soft frames; the server sharpens them
+        max_side = max(320, min(max(int(max_side), int(cfg.get("live_view_min_side", 1920))), 1920))
+        quality = max(30, min(max(int(quality), int(cfg.get("live_view_min_quality", 75))), 90))
+    else:  # a model reads it: image tokens grow with area, so no floor and at most model_frame_side
+        cap = int(cfg.get("model_frame_side", 768) or 1920)
+        max_side = max(320, min(int(max_side), cap, 1920))
+        quality = max(30, min(int(quality), 90))
     img = _grab_x11()
     if img is None:  # Wayland / no XCB: fall back to a regular capture
         img = _open(take_screenshot())
@@ -440,10 +608,25 @@ def screen_live_stop() -> str:
     return "Live screen video stopped."
 
 
+def _tree_text(win: dict, max_chars: int = 50_000) -> str:
+    """The window's accessibility-tree text when it has real text (else '': OCR it)."""
+    try:
+        from rose.tools.ui import _call, _titles_match
+        out = _call({"op": "read", "window": win.get("title", ""), "max_chars": max_chars}, timeout=4)
+    except Exception:
+        return ""
+    if not _titles_match(str(out.get("window") or ""), win.get("title", "")):
+        return ""
+    text = str(out.get("text") or "").strip()
+    words = [t for t in text.split() if sum(ch.isalpha() for ch in t) >= 2]
+    return text if len(words) >= 8 else ""  # a few labels only (canvas, terminal, remote view): OCR instead
+
+
 def screen_ocr(area: Literal["active_window", "monitor", "desktop", "window"] = "active_window", window: str = "",
-               monitor: int | None = None, copy: bool = True) -> str:
-    """Read the text in part of the screen with OCR and (copy=true) put it on the clipboard. area: the active
-    window, a monitor (monitor=<index>), the whole desktop, or window=<title words> for a specific window."""
+               monitor: int | None = None, copy: bool = False,
+               quality: Literal["auto", "fast", "remote"] = "auto") -> str:
+    """Text of the active window (window=<id/title> for another; desktop only if needed): tree first, else OCR.
+    quality='remote' for remote desktops/blurry text. copy=true: to clipboard."""
     from rose.common import require
 
     require("tesseract", "sudo apt install tesseract-ocr")
@@ -452,17 +635,31 @@ def screen_ocr(area: Literal["active_window", "monitor", "desktop", "window"] = 
         q = window.strip().lower()
         if not q:
             raise ToolError("area='window' needs window=<part of its title>.")
-        hits = [w for w in wins or [] if q in (w.get("title") or "").lower() or q in (w.get("app") or "").lower()]
+        from rose.tools.apps import window_matches
+
+        hits = [w for w in wins or [] if window_matches(w, q) or q in (w.get("app") or "").lower()]
         if not hits:
             raise ToolError(f"No window like '{window}'.")
         w = next((h for h in hits if h.get("active")), hits[0])
         rect, label = (w["x"], w["y"], w["width"], w["height"]), f"window '{w['title'][:60]}'"
     else:
         rect, label = resolve_area(area, monitor, windows=wins)
-    img = _open(take_screenshot())
+        w = next((x for x in wins or [] if x.get("active")), None) if area == "active_window" else None
+    remote = quality == "remote" or (quality == "auto" and is_remote_viewer(w))
+    if w is not None and not remote and quality == "auto":  # tree first: exact text, no OCR errors, ~50 ms
+        tree = _tree_text(w)
+        if tree:
+            note = ""
+            if copy:
+                from rose.tools.clipboard import clipboard_write
+
+                clipboard_write(tree)
+                note = " (copied to the clipboard)"
+            return f"Text in the {label} (accessibility tree, exact){note}:\n{tree}"
+    img = _grab_x11() or _open(take_screenshot())
     if rect is not None:
         img = img.crop(_clamp(img, rect))
-    raw = _ocr(img, 50_000)
+    raw = _ocr(img, 50_000, remote=remote)
     text = raw.split("\n", 1)[1].strip() if "\n" in raw else ""
     if not text or text == "(none detected)":
         return f"No text found in the {label}."

@@ -111,9 +111,40 @@ def _save_history(items: list[dict]) -> None:
     tmp.replace(HISTORY)
 
 
+TRANSIENT = ROSE_HOME / "clipboard_transient.json"  # hashes only, never text
+TRANSIENT_S = 30
+
+
+def mark_transient(text: str) -> None:
+    """type_text's paste puts text on the clipboard for a moment: record its hash (not the text) so the
+    clipboard history skips it."""
+    now = time.time()
+    try:
+        items = {h: t for h, t in json.loads(TRANSIENT.read_text()).items() if now - t < TRANSIENT_S}
+    except (OSError, ValueError, AttributeError):
+        items = {}
+    items[hashlib.sha1(text.encode()).hexdigest()] = now
+    ROSE_HOME.mkdir(parents=True, exist_ok=True)
+    tmp = TRANSIENT.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(items, f)
+    tmp.replace(TRANSIENT)
+
+
+def _transient(text: str) -> bool:
+    try:
+        items = json.loads(TRANSIENT.read_text())
+        t = items.get(hashlib.sha1(text.encode()).hexdigest())
+        return t is not None and time.time() - float(t) < TRANSIENT_S
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
 def record_clip(text: str) -> bool:
-    """Add a clip to the history unless empty, huge, secret-looking or the same as the newest."""
-    if not text.strip() or len(text) > MAX_CLIP or looks_secret(text):
+    """Add a clip to the history unless empty, huge, secret-looking, just pasted by type_text, or the same as
+    the newest."""
+    if not text.strip() or len(text) > MAX_CLIP or looks_secret(text) or _transient(text):
         return False
     items = _load_history()
     h = hashlib.sha1(text.encode()).hexdigest()

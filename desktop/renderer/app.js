@@ -20,6 +20,7 @@ function el(tag, attrs, ...kids) {
 }
 const esc = (s) => String(s ?? "");
 const hhmm = (epoch) => new Date(epoch * 1000).toTimeString().slice(0, 5);
+const fpLeft = (w) => { const s = Math.max(0, Math.round(w.until - Date.now() / 1000)); return s >= 60 ? `${Math.floor(s / 60)}m left` : `${s}s left`; };
 function toast(msg, kind = "") {
   const t = el("div", { class: `toast ${kind}` }, typeof msg === "string" ? msg : JSON.stringify(msg));
   $("toasts").append(t);
@@ -115,7 +116,21 @@ function go(key) {
 window.rose.onGoto(go);
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); go(SECTIONS[Number(e.key) - 1][0]); }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") { e.preventDefault(); setSideCollapsed(!sideCollapsed); }
 });
+
+/* collapsible tab bar: remembered across restarts */
+let sideCollapsed = false;
+function setSideCollapsed(on) {
+  sideCollapsed = !!on;
+  document.documentElement.classList.toggle("side-collapsed", sideCollapsed);
+  store.set("sideCollapsed", sideCollapsed ? "1" : "0");
+  const b = $("sideToggle");
+  b.title = sideCollapsed ? "Show tabs (Ctrl+B)" : "Hide tabs (Ctrl+B)";
+  b.setAttribute("aria-expanded", String(!sideCollapsed));
+}
+$("sideToggle").onclick = () => setSideCollapsed(!sideCollapsed);
+setSideCollapsed(store.get("sideCollapsed", "0") === "1");
 
 /* ---------------- overview / snapshot ---------------- */
 let snap = null;
@@ -151,6 +166,7 @@ function render() {
   setDot("sideRemote", remoteCls, !s.remote_running ? "Remote off" : probe === 401 ? "Remote live" : probe && probe < 400 ? "Remote OPEN (no auth!)" : "Remote checking…");
 
   // KPIs
+  const fpw = s.fp_window;
   const k = (icon, label, value, sub, goto) => el("div", { class: "kpi", onclick: () => go(goto) },
     el("div", { class: "k" }, svg(icon), label), el("div", { class: "v" }, value), el("div", { class: "s" }, sub));
   $("kpis").replaceChildren(
@@ -158,8 +174,10 @@ function render() {
     k("remote", "Remote access", !s.remote_running ? "Off" : probe === 401 ? "Live" : "Checking", s.public_url || "no URL", "remote"),
     k("activity", "Tool calls today", String(s.calls_today_n), `${s.remote_calls_today_n} from remote · ${s.errors_hour.length} errors last hour`, "logs"),
     k("phone", "Phone", phoneState.label, phoneState.sub, "phone"),
-    k("shield", "Safety", s.lockdown ? "LOCKDOWN" : s.grant ? "Grant open" : "Normal",
-      s.grant ? `${s.grant.caller || "client"} pre-approved until ${hhmm(s.grant.until)}` : `${s.pending_approvals.length} pending approvals`, "remote"),
+    k("shield", "Safety", s.lockdown ? "LOCKDOWN" : fpw && fpw.active ? `Approved · ${fpLeft(fpw)}` : s.grant ? "Grant open" : "Normal",
+      fpw && fpw.active ? `${fpw.caller || "client"} until ${hhmm(fpw.until)} or phone lock · sensitive asks` :
+      s.grant ? `${s.grant.caller || "client"} pre-approved until ${hhmm(s.grant.until)}` :
+      fpw && fpw.jarvis_free ? "Jarvis mode: routine tools run, sensitive asks" : `${s.pending_approvals.length} pending approvals`, "remote"),
   );
 
   // approvals
@@ -243,8 +261,12 @@ function renderRemote() {
   $("newUrl").disabled = !s.remote_running || s.tunnel.permanent;
   $("lockdownBtn").textContent = s.lockdown ? "Lockdown: ON" : "Lockdown";
   $("lockdownBtn").className = s.lockdown ? "danger on" : "";
-  $("endGrant").disabled = !s.grant;
-  $("grantLine").textContent = s.grant ? `Approval grant open for ${s.grant.caller || "a client"} until ${hhmm(s.grant.until)}.` : "No approval grant open.";
+  const fpOpen = !!(s.fp_window && s.fp_window.active);
+  $("endGrant").disabled = !s.grant && !fpOpen;
+  $("grantLine").textContent = fpOpen
+    ? `Fingerprint approval window open for ${s.fp_window.caller || "a client"}: ${fpLeft(s.fp_window)} (until ${hhmm(s.fp_window.until)}, ends early if the phone locks). Sending, deleting and payments still ask every time.`
+    : s.grant ? `Approval grant open for ${s.grant.caller || "a client"} until ${hhmm(s.grant.until)}.`
+    : s.fp_window && s.fp_window.enabled ? `No approval window open: the next action asks for your fingerprint (window ${s.fp_window.minutes} min).` : "No approval grant open.";
   if (document.activeElement !== $("ngrokDomain")) $("ngrokDomain").value = s.tunnel.ngrok_domain || "";
   if (document.activeElement !== $("tunnelProvider")) $("tunnelProvider").value = s.tunnel.provider === "ngrok" ? "ngrok" : "cloudflare";
   $("checklist").replaceChildren(...s.tunnel.readiness.map((r) => el("li", null,
@@ -374,8 +396,9 @@ $("phoneConnect").onclick = async (e) => {
 };
 
 const PHONE_TOGGLES = [["wifi", "Wi-Fi"], ["bluetooth", "Bluetooth"], ["mobile_data", "Mobile data"], ["airplane", "Airplane"],
-  ["dnd", "Do not disturb"], ["battery_saver", "Battery saver"], ["auto_rotate", "Auto-rotate"], ["location", "Location"]];
-const RISKY = { wifi: "off", mobile_data: "off", airplane: "on" };   // may cut wireless ADB
+  ["dnd", "Do not disturb"], ["battery_saver", "Battery saver"], ["auto_rotate", "Auto-rotate"], ["location", "Location"],
+  ["flashlight", "Flashlight"], ["nfc", "NFC"], ["dark_mode", "Dark mode"], ["hotspot", "Hotspot"]];
+const RISKY = { wifi: "off", mobile_data: "off", airplane: "on", hotspot: "on" };   // may cut wireless ADB
 
 function renderPhoneStatus(s) {
   phoneState.status = s;
@@ -389,6 +412,7 @@ function renderPhoneStatus(s) {
     stat("Wi-Fi", s.wifi_network || (s.wifi ? "on" : "off")),
     stat("Call", s.call || "—"),
     stat("Brightness", s.brightness || "—"),
+    stat("Ringer", s.ringer || "—"),
     stat("Storage", s.storage ? `${s.storage.free} free` : "—"),
   );
   $("callState").textContent = s.call ? `call: ${s.call}` : "";
@@ -447,14 +471,13 @@ for (const b of document.querySelectorAll("[data-pkey]")) b.onclick = () => act(
 for (const b of document.querySelectorAll("[data-pnotif]")) b.onclick = () => act(b, "phone_notifications", { action: b.dataset.pnotif }, { toast: false }).then(mirror.kick);
 for (const b of document.querySelectorAll("[data-pmedia]")) b.onclick = () => act(b, "phone_media", { action: b.dataset.pmedia }, { toast: false });
 for (const b of document.querySelectorAll("[data-pscreen]")) b.onclick = () => act(b, "phone_screen", { action: b.dataset.pscreen }).then(mirror.kick);
-for (const b of document.querySelectorAll("[data-pset]")) b.onclick = () => act(b, "phone_setting", { setting: b.dataset.pset, value: b.dataset.val });
+for (const b of document.querySelectorAll("[data-pset]")) b.onclick = () => act(b, "phone_setting", { setting: b.dataset.pset, value: b.dataset.val }).then(loadPhoneStatus);
 for (const b of document.querySelectorAll("[data-pcall]")) b.onclick = async () => {
   if (b.dataset.pcall === "answer" || b.dataset.pcall === "end" || b.dataset.pcall === "reject") {
     if (!await confirmIt(`${b.textContent} the call?`, "")) return;
   }
   act(b, "phone_call_control", { action: b.dataset.pcall });
 };
-$("phoneFlash").onclick = (e) => act(e.target, "phone_setting", { setting: "flashlight", value: "toggle" });
 $("phoneBright").onchange = (e) => act(null, "phone_setting", { setting: "brightness", value: String(e.target.value) });
 $("phoneVol").onchange = (e) => act(null, "phone_volume", { action: "set", stream: $("phoneStream").value, level: Number(e.target.value) }).then(loadPhoneStatus);
 $("phoneMute").onclick = (e) => act(e.target, "phone_volume", { action: "mute", stream: $("phoneStream").value });
@@ -1314,6 +1337,46 @@ const roseUI = (() => {
   return { load };
 })();
 loaders.rose = roseUI.load;
+
+/* ---------------- Jarvis mode card (Overview) ---------------- */
+const jarvisUI = (() => {
+  let hkShown = false;
+  const note = (text, warn = false) => { const n = $("jarvisHotkeyNote"); n.textContent = text; n.classList.toggle("warn", warn); };
+  async function poll(force = false) {
+    if (!force && (document.hidden || current !== "overview")) return;
+    let s;
+    try { s = await api("jarvis_status", {}, { quiet: true }); } catch { return; }
+    const mode = s.mode || (s.running ? "running" : "off");
+    const pill = $("jarvisPill");
+    pill.textContent = mode === "paused" ? "Paused" : mode === "running" ? "Running" : "Off";
+    pill.className = "pill " + (mode === "running" ? "ok" : mode === "paused" ? "warn" : "");
+    let info = "Reads the screen as text, kept in memory only. Say “Jarvis stop” to stop.";
+    if (mode === "paused") info = `Paused: ${s.paused}.`;
+    else if (mode === "running") info = `Watching${s.source ? ` (${s.source === "tree" ? "accessibility tree" : "OCR"})` : ""} · ${s.frames || 0} frames · every ${s.interval_ms || 0} ms · stops after ${Math.round((s.idle_stop_in_s || 0) / 60)} min idle.`;
+    else if (s.last_stop) info = `Off (${s.last_stop}).`;
+    if (s.error) info += ` ${s.error}`;
+    $("jarvisInfo").textContent = info;
+    $("jarvisStart").disabled = mode !== "off";
+    $("jarvisStop").disabled = mode === "off";
+    if (!hkShown) { $("jarvisHotkey").value = s.hotkey_config || ""; hkShown = true; }
+    if (s.hotkey?.error) note(s.hotkey.error + " Bind a desktop shortcut to: rose jarvis toggle", true);
+  }
+  $("jarvisStart").onclick = async (e) => { await act(e.target, "jarvis_start", {}, { toast: false }); poll(true); };
+  $("jarvisStop").onclick = async (e) => { await act(e.target, "jarvis_stop"); poll(true); };
+  $("jarvisHotkeySave").onclick = async (e) => {
+    const r = await act(e.target, "jarvis_hotkey_set", { combo: $("jarvisHotkey").value.trim() }, { toast: false });
+    if (!r) return;
+    $("jarvisHotkey").value = r.hotkey || "";
+    if (r.conflicts?.length) note(`${r.hotkey} is also used by the desktop: ${r.conflicts.join("; ")}. Pick another, or remove that binding.`, true);
+    else note(r.hotkey ? `Saved: ${r.hotkey} toggles Jarvis (takes effect in a few seconds).` : "Hotkey off.");
+  };
+  api("jarvis_hotkey_conflicts", {}, { quiet: true }).then((r) => {
+    if (r?.conflicts?.length) note(`${r.hotkey} is also used by the desktop: ${r.conflicts.join("; ")}.`, true);
+  }).catch(() => {});
+  setInterval(poll, 2000);
+  poll(true);
+  return { poll };
+})();
 
 /* ---------------- timers ---------------- */
 let mainTimer = null, tick = 0;

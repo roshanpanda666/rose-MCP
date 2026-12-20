@@ -18,11 +18,20 @@ How a remote call is decided (guard.guarded calls gate()):
    (1-60, default 2), tools that change something for only fingerprint_change_window_minutes (1-60, default 3).
    It also ends after fingerprint_idle_minutes (1-60, default 10) with no calls from that caller, and at once
    when the phone locks. Fresh tools (calls, messages, camera, mic) always need a new fingerprint.
-   Trusted apps (the phone app) get an app session instead: one fingerprint covers every tool, fresh ones
-   included, for fingerprint_app_session_minutes (1-60, default 60). It ends after fingerprint_idle_minutes
-   (default 10) with no calls from the app, in lost-phone mode, lockdown or when fingerprint mode is turned off.
-   A locked phone still refuses every call, but does not end the session.
-5. Live frames (webcam_live_frame / screen_frame) run while the matching stream start was approved for
+   Trusted apps (the phone app) and session clients (fingerprint_session_clients, default "Claude*": every
+   Claude connector and Claude Code over HTTP, whatever OAuth client id it got) get the approval window instead:
+   one fingerprint covers routine tools, fresh ones included, for fingerprint_approval_window_minutes (1-120,
+   default 30), then the next call asks again. The phone locking ends it at once (a locked phone also refuses
+   every call); so do lost-phone mode, lockdown and turning fingerprint mode off. The apps' window also ends
+   after fingerprint_idle_minutes (default 10) idle; Claude's after fingerprint_session_idle_minutes (default
+   0 = off). The rate limit still applies. While ADB can't see the phone ("unknown"), an open window still
+   covers calls (2026-12-12 fix).
+   Sensitive actions (rose/sensitive.py: sending messages/email, calls, deleting files or data, payments, plus
+   fingerprint_sensitive_tools) are never covered by any window, session, Jarvis mode or trusted-app rule:
+   each needs its own fresh fingerprint.
+   Jarvis mode (started by the user): routine, non-fresh tools run with no prompt while it is on
+   (fingerprint_jarvis_routine_free, default on). Sensitive and fresh calls keep their rules.
+5. Live frames (webcam_live_frame / screen_frame / phone_camera_live_frame) run while the matching stream start was approved for
    this caller, until the phone locks or the stream stops.
 6. Anything else parks: the phone gets a push that opens the approval page; "Approve with fingerprint"
    asks the phone's passkey (userVerification=required) and ROSE checks the signature against the key
@@ -33,6 +42,7 @@ Every decision is logged; every executed call is pushed to the phone (batched, n
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import html
 import json
@@ -43,7 +53,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-from rose import common, physkey, webauthn
+from rose import common, physkey, sensitive, webauthn
 from rose import push as pushmod
 from rose.common import ToolError, _log
 from rose.config import ROSE_HOME, get_public_url, load_config
@@ -83,17 +93,40 @@ STREAM_TICKET_MAX = 30 * 60  # a live view approved once can't outlive this (or 
 NOTIFY_COALESCE = 10.0
 
 DEFAULT_FRESH = ["phone_call", "phone_message", "phone_call_control", "webcam_capture", "webcam_live_stream",
-                 "phone_photo", "phone_mic_record", "mic_live_start"]
+                 "phone_photo", "phone_selfie", "phone_mic_record", "mic_live_start", "phone_camera_live_stream"]
 # Never gated: reading an approval's status, and switching a live feed OFF (only ever reduces access).
-ALWAYS_ALLOWED = {"check_approval", "webcam_live_stop", "screen_live_stop", "mic_live_stop"}
+ALWAYS_ALLOWED = {"check_approval", "webcam_live_stop", "screen_live_stop", "mic_live_stop", "jarvis_stop",
+                  "phone_camera_live_stop"}
 # Read tier: read-only tools (list, read, status, search) run without a fingerprint, as long as the phone isn't
 # locked and lost-phone mode is off. These reads stay gated even so: they capture the screen, clipboard or camera,
 # or send text to outside services (OPEN_WORLD_READS, ALWAYS_APPROVE and the fresh tools are added at call time).
 GATED_READS = {"clipboard_read", "clipboard_history", "find_on_screen", "screen_elements", "screen_frame",
-               "screen_ocr", "take_screenshot", "phone_screenshot", "phone_ui_list", "whatsapp_autoreply"}
-STREAM_OF_FRAME = {"webcam_live_frame": "webcam_live_stream", "screen_frame": "screen_live_stream"}
-STREAM_OF_STOP = {"webcam_live_stop": "webcam_live_stream", "screen_live_stop": "screen_live_stream"}
+               "screen_ocr", "take_screenshot", "phone_screenshot", "phone_ui_list", "whatsapp_autoreply",
+               "jarvis_look"}
+STREAM_OF_FRAME = {"webcam_live_frame": "webcam_live_stream", "screen_frame": "screen_live_stream",
+                   "phone_camera_live_frame": "phone_camera_live_stream"}
+STREAM_OF_STOP = {"webcam_live_stop": "webcam_live_stream", "screen_live_stop": "screen_live_stream",
+                  "phone_camera_live_stop": "phone_camera_live_stream"}
 LIVE_FRAMES = set(STREAM_OF_FRAME)
+
+# Covered by a running Jarvis session (one start = one approval): reading its in-memory cache. Clicks, typing
+# and everything else keep their own rules.
+JARVIS_SESSION_READS = {"jarvis_look", "jarvis_status"}
+
+
+def jarvis_routine_free() -> bool:
+    """Jarvis mode on = routine tools run with no fingerprint prompt (fingerprint_jarvis_routine_free, default on).
+    Sensitive and fresh calls still ask; a locked phone and lost-phone mode still block."""
+    return bool(load_config(copy=False).get("fingerprint_jarvis_routine_free", True))
+
+
+def _jarvis_session() -> bool:
+    try:
+        from rose import jarvis
+        return jarvis.session_active()
+    except Exception:
+        return False
+
 
 _file_lock = threading.RLock()
 _probe_mutex = threading.Lock()
@@ -160,15 +193,63 @@ def idle_minutes() -> int:
     return _minutes("fingerprint_idle_minutes", 10, 60)
 
 
+APPROVAL_WINDOW_DEFAULT = 30
+
+
+def approval_window_minutes() -> int:
+    """The approval window: after one fingerprint, a session client (Claude, the Rose apps) runs routine tools
+    without asking again for this many minutes (fingerprint_approval_window_minutes, 1-120, default 30). The phone
+    locking ends it early; sensitive actions (rose.sensitive) are never covered."""
+    try:
+        v = int(load_config(copy=False).get("fingerprint_approval_window_minutes", APPROVAL_WINDOW_DEFAULT))
+    except (TypeError, ValueError):
+        return APPROVAL_WINDOW_DEFAULT
+    return min(120, max(1, v))
+
+
 def app_session_minutes() -> int:
-    """How long one fingerprint in a trusted Rose app covers every tool (the idle timeout can end it sooner)."""
-    return _minutes("fingerprint_app_session_minutes", 60, 60)
+    """How long one fingerprint in a trusted Rose app covers routine tools: the approval window (the idle
+    timeout can end it sooner)."""
+    return approval_window_minutes()
 
 
 def trusted(who: str) -> bool:
     """The Rose apps: their calls never need a fingerprint (a locked phone or lost-phone mode still block)."""
     v = load_config().get("fingerprint_trusted_clients", ["Phone app"])
     return who in (v if isinstance(v, list) else [])
+
+
+def _session_glob(who: str) -> bool:
+    """who matches fingerprint_session_clients (globs, default "Claude*")."""
+    if not who or who == "?":
+        return False
+    pats = load_config(copy=False).get("fingerprint_session_clients", ["Claude*"])
+    return any(isinstance(p, str) and p and fnmatch.fnmatchcase(who, p) for p in (pats if isinstance(pats, list) else []))
+
+
+def session_client(who: str) -> bool:
+    """One fingerprint opens a session that covers every tool for this caller: the trusted Rose apps, plus the
+    clients matching fingerprint_session_clients (globs, default "Claude*": Claude connectors get a new OAuth client
+    id now and then, so a fixed label would stop matching). The session still needs that first fingerprint."""
+    return _session_glob(who) or (bool(who) and trusted(who))
+
+
+def session_minutes(who: str) -> int:
+    """Session length, the same for Claude and the Rose apps: the approval window (default 30 minutes).
+    The older fingerprint_session_minutes / fingerprint_app_session_minutes keys are no longer read."""
+    return approval_window_minutes()
+
+
+def session_idle_seconds(who: str) -> int:
+    """Idle cutoff for a session (0 = none). Claude sessions use fingerprint_session_idle_minutes (default 0: the
+    session runs its full length); the Rose apps use fingerprint_idle_minutes."""
+    if who and not _session_glob(who) and trusted(who):
+        return 60 * idle_minutes()
+    try:
+        v = int(load_config(copy=False).get("fingerprint_session_idle_minutes", 0))
+    except (TypeError, ValueError):
+        v = 0
+    return 60 * min(120, max(0, v))
 
 
 def fresh_tools() -> set[str]:
@@ -178,7 +259,7 @@ def fresh_tools() -> set[str]:
 
 def applies_to(who: str, is_remote: bool) -> bool:
     """Fingerprint rules apply to this caller (remote, or local when fingerprint_gate_local, minus exemptions)."""
-    cfg = load_config()
+    cfg = load_config(copy=False)
     if who in (cfg.get("fingerprint_exempt_clients") or []):
         return False
     return is_remote or bool(cfg.get("fingerprint_gate_local", False))
@@ -451,12 +532,18 @@ def _probe_lock() -> str:
 
 
 def set_lock_state(state: str, source: str = "guard") -> str:
-    """Record the phone's lock state; leaving 'unlocked' ends every window and live-view ticket."""
+    """Record the phone's lock state. The phone locking ends every window, approval-window sessions included,
+    and every live-view ticket. Becoming unreachable ('unknown': ADB can't see it) ends plain windows and
+    tickets but keeps sessions, which the 2026-12-12 fix lets cover calls while ADB is flaky."""
     with _file_lock:
         prev = _read(LOCK_STATE, {}).get("state")
         _write(LOCK_STATE, {"state": state, "ts": time.time(), "source": source})
-    if prev == "unlocked" and state != "unlocked":
+    ended = None
+    if state == "locked" and prev != "locked":
+        ended = end_windows("phone locked")
+    elif prev == "unlocked" and state != "unlocked":
         ended = end_windows(f"phone {state}", keep_sessions=True)
+    if ended is not None:
         _event("phone_" + state, who=source, windows_ended=ended)
         if ended:
             _notify_push("ROSE window closed: phone locked" if state == "locked" else "ROSE window closed: phone unreachable",
@@ -494,7 +581,8 @@ def lock_loop() -> None:
 # ---------------- windows and live-view tickets ----------------
 
 def _live(v: dict, now: float, read_only: bool = True) -> bool:
-    if float(v.get("until", 0)) <= now or now - float(v.get("last_used", 0)) > 60 * idle_minutes():
+    idle = float(v["idle_s"]) if "idle_s" in v else 60 * idle_minutes()  # idle_s 0 = no idle cutoff (Claude sessions)
+    if float(v.get("until", 0)) <= now or (idle and now - float(v.get("last_used", 0)) > idle):
         return False
     return read_only or float(v.get("change_until", 0)) > now
 
@@ -512,7 +600,7 @@ def use_window(who: str, read_only: bool, fresh: bool = False, session_only: boo
         now = time.time()
         w = _read(WINDOWS, {})
         v = w.get(who)
-        app_session = bool(v) and bool(v.get("session")) and trusted(who)
+        app_session = bool(v) and bool(v.get("session")) and session_client(who)
         if not v or not _live(v, now, read_only) or ((fresh or session_only) and not app_session):
             return False
         v["last_used"] = now
@@ -524,12 +612,13 @@ def open_window(who: str, approval_id: str) -> None:
     with _file_lock:
         now = time.time()
         w = {k: v for k, v in _read(WINDOWS, {}).items() if _live(v, now)}
-        if trusted(who):  # the Rose apps: one fingerprint covers every tool for the app session
-            until = now + 60 * app_session_minutes()
+        if session_client(who):  # the Rose apps and Claude: one fingerprint covers every tool for the session
+            mins, idle_s = session_minutes(who), session_idle_seconds(who)
+            until = now + 60 * mins
             w[who] = {"until": until, "change_until": until, "last_used": now, "approval_id": approval_id,
-                      "session": True}
+                      "session": True, "idle_s": idle_s}
             _write(WINDOWS, w)
-            _event("session_opened", who=who, minutes=app_session_minutes(), idle_minutes=idle_minutes())
+            _event("session_opened", who=who, minutes=mins, idle_minutes=idle_s // 60)
             return
         w[who] = {"until": now + 60 * window_minutes(), "change_until": now + 60 * change_window_minutes(),
                   "last_used": now, "approval_id": approval_id}
@@ -539,7 +628,8 @@ def open_window(who: str, approval_id: str) -> None:
 
 def end_windows(reason: str = "", keep_sessions: bool = False) -> int:
     """End every fingerprint window and live-view ticket; returns how many were active.
-    keep_sessions=True (the phone locking) leaves the Rose apps' sessions open: the idle timeout still ends them."""
+    keep_sessions=True (the phone becoming unreachable over ADB) leaves sessions open: their own time limit and
+    the idle timeout still end them, and the phone locking ends them at once."""
     with _file_lock:
         now = time.time()
         live = {k: v for k, v in _read(WINDOWS, {}).items() if _live(v, now)}
@@ -579,14 +669,35 @@ def status() -> dict:
     now = time.time()
     return {"mode": mode(), "passkeys": [p["name"] for p in list_passkeys() + list_device_keys()],
             "phone": _read(LOCK_STATE, {}).get("state", "unknown"), "lost_mode": lost_armed(),
+            "approval_window_minutes": approval_window_minutes(), "jarvis_routine_free": jarvis_routine_free(),
+            "sensitive_tools": sensitive.names(),
             "window_minutes": window_minutes(), "change_window_minutes": change_window_minutes(),
             "idle_minutes": idle_minutes(), "app_session_minutes": app_session_minutes(),
+            "session_minutes": session_minutes(""),
+            "session_idle_minutes": session_idle_seconds("") // 60,
+            "session_clients": [c for c in (load_config().get("fingerprint_session_clients", ["Claude*"]) or [])
+                                if isinstance(c, str)],
             "trusted": [c for c in (load_config().get("fingerprint_trusted_clients", ["Phone app"]) or [])
                         if isinstance(c, str)],
-            "windows": {k: {"read_s": int(v["until"] - now),
+            "windows": {k: {"read_s": int(v["until"] - now), "left_s": int(v["until"] - now),
                             "change_s": max(0, int(float(v.get("change_until", 0)) - now)),
                             "session": bool(v.get("session"))}
                         for k, v in _read(WINDOWS, {}).items() if _live(v, now)}}
+
+
+def window_state() -> dict:
+    """Approval-window summary for the dashboard: the longest-running open window or session."""
+    now = time.time()
+    live = [(k, v) for k, v in _read(WINDOWS, {}).items() if _live(v, now)]
+    if not enabled():
+        return {"enabled": False, "active": False}
+    out = {"enabled": True, "active": bool(live), "phone": _read(LOCK_STATE, {}).get("state", "unknown"),
+           "minutes": approval_window_minutes(), "jarvis_free": jarvis_routine_free() and _jarvis_session()}
+    if live:
+        k, v = max(live, key=lambda kv: float(kv[1]["until"]))
+        out.update(caller=k, until=float(v["until"]), left_s=max(0, int(float(v["until"]) - now)),
+                   session=bool(v.get("session")), count=len(live))
+    return out
 
 
 # ---------------- per-call notifications ----------------
@@ -648,22 +759,28 @@ def flush_notifications() -> None:
 
 # ---------------- the gate ----------------
 
-def _new_approval(name: str, args: dict, who: str, fresh: bool, lost: bool = False, test: bool = False) -> dict:
+def _new_approval(name: str, args: dict, who: str, fresh: bool, lost: bool = False, test: bool = False,
+                  why_sensitive: str = "") -> dict:
     from rose import guard
     guard.APPROVAL_DIR.mkdir(parents=True, exist_ok=True)
     aid = secrets.token_urlsafe(18)
     summary = guard._describe(name, args)
-    session = trusted(who) and not (lost or test)
-    mins = app_session_minutes() if session else 0 if (fresh or lost or test) else window_minutes()
+    if why_sensitive:
+        summary += f" [sensitive: it {why_sensitive}, so it always needs a fresh fingerprint]"
+    session = session_client(who) and not (lost or test)
+    mins = session_minutes(who) if session else 0 if (fresh or lost or test) else window_minutes()
     if session:
-        summary += (f" (approving also lets {who} use every ROSE tool for {mins} minutes without asking again, "
-                    f"until {idle_minutes()} idle minutes)")
+        idle_s = session_idle_seconds(who)
+        summary += (f" (approving also lets {who} run routine ROSE tools for {mins} minutes without asking again"
+                    + (f", until {idle_s // 60} idle minutes" if idle_s else "")
+                    + " or until your phone locks; sending, deleting and payments still ask every time)")
     elif mins:
         summary += (f" (approving also lets {who} read with ROSE for {mins} minutes and make changes for "
                     f"{change_window_minutes()} minutes, until your phone locks or {idle_minutes()} idle minutes)")
     rec = {"id": aid, "tool": name, "args": args, "caller": who, "created": time.time(), "status": "pending",
            "summary": summary, "grant_minutes": 0, "mode": "fingerprint", "fresh": bool(fresh),
            "window_minutes": mins, "session": session, "lost": bool(lost), "test": bool(test),
+           "sensitive": bool(why_sensitive),
            "challenge": webauthn.b64u(secrets.token_bytes(32))}
     guard._save(rec)
     _event("approval_requested", name, who, lost=lost, fresh=fresh)
@@ -705,6 +822,9 @@ def _pending_for(who: str, name: str, args: dict | None = None) -> dict | None:
             return rec
     return None
 
+
+LOCKED_MSG = ("The user's phone is locked, so ROSE refuses every action right now. Tell the user to unlock their "
+              "phone and ask again (or, if the phone is lost, use `rose fingerprint lost on` on the laptop).")
 
 UNKNOWN_STATE_NOTE = ("ROSE can't read the phone's lock state right now (ADB isn't connected or isn't authorized: "
                       "check `adb devices` and accept the debugging prompt on the phone). Until it can, open "
@@ -752,8 +872,17 @@ def _gate(name: str, bound: dict, who: str, fresh: bool, read_only: bool) -> dic
         return _new_approval(name, bound, who, fresh=True, lost=True)
     state = lock_state()
     fresh = fresh or name in fresh_tools()
-    if trusted(who) and fresh:
-        # The Rose apps: an open app session (one fingerprint, up to an hour, idle timeout) covers fresh calls too.
+    why = sensitive.reason(name, bound)
+    if why:
+        # Sending, deleting, money and the rest of rose.sensitive: a fresh fingerprint every time. No window,
+        # session, Jarvis mode, read tier or trusted-app rule covers them. A locked phone still refuses outright.
+        if state == "locked":
+            _event("denied_phone_locked", name, who)
+            raise ToolError(LOCKED_MSG)
+        _event("sensitive_needs_fresh", name, who, why=why)
+        return _new_approval(name, bound, who, fresh=True, why_sensitive=why)
+    if session_client(who) and fresh:
+        # The Rose apps and Claude: an open session (one fingerprint, fixed length) covers fresh calls too.
         # Without one, calls, messages, camera, mic, code-running and confirm=true actions need the fingerprint.
         if _usable(state, who, read_only, fresh=True):
             _event("allowed_session", name, who, phone=state)
@@ -772,9 +901,18 @@ def _gate(name: str, bound: dict, who: str, fresh: bool, read_only: bool) -> dic
         return None
     if state == "locked":
         _event("denied_phone_locked", name, who)
-        raise ToolError("The user's phone is locked, so ROSE refuses every action right now. Tell the user to "
-                        "unlock their phone and ask again (or, if the phone is lost, use `rose fingerprint lost on` "
-                        "on the laptop).")
+        raise ToolError(LOCKED_MSG)
+    if not fresh and jarvis_routine_free() and _jarvis_session():
+        # Jarvis mode is on (only the user starts it): routine tools run with no prompt. Sensitive calls were
+        # sent to a fresh fingerprint above, fresh ones (camera, mic, code-running, confirm=true) fall through
+        # to the normal rules, and lost-phone mode and a locked phone were checked above.
+        _event("allowed_jarvis_mode", name, who, phone=state)
+        return None
+    if name in JARVIS_SESSION_READS and not fresh and _jarvis_session():
+        # The user started Jarvis themselves (hotkey, snap, dashboard, or an approved jarvis_start): that one
+        # decision covers reading its cache until it stops. Lost-phone mode and a locked phone were checked above.
+        _event("allowed_jarvis_session", name, who)
+        return None
     if free_read(name, read_only, fresh):  # read tier (lost-phone mode and a locked phone were checked above)
         _event("allowed_read", name, who, phone=state)
         return None
@@ -788,6 +926,9 @@ def _gate(name: str, bound: dict, who: str, fresh: bool, read_only: bool) -> dic
         if name == "webcam_live_frame":
             raise ToolError("No approved webcam live view: call webcam_live_stream first (it needs the user's "
                             "fingerprint), then poll webcam_live_frame.")
+        if name == "phone_camera_live_frame":
+            raise ToolError("No approved phone camera live view: call phone_camera_live_stream first (it needs "
+                            "the user's fingerprint), then poll phone_camera_live_frame.")
     if not fresh and _usable(state, who, read_only):
         _event("allowed_window", name, who, phone=state)
         return None
@@ -1622,12 +1763,16 @@ def cli(argv: list[str]) -> int:  # noqa: C901 (one branch per subcommand)
         print(f"Phone (last seen): {st['phone']}    Lost-phone mode: {'ON' if st['lost_mode'] else 'off'}")
         print(f"Window after a fingerprint: {st['window_minutes']} min for reads, "
               f"{st['change_window_minutes']} min for changes, ends after {st['idle_minutes']} min idle")
-        print(f"Rose app session after a fingerprint: every tool for {st['app_session_minutes']} min, "
-              f"ends after {st['idle_minutes']} min idle")
-        print(f"No fingerprint needed (trusted): {', '.join(st['trusted']) or 'none'}")
+        idle = st["session_idle_minutes"]
+        print(f"Approval window after a fingerprint (Rose apps, {', '.join(st['session_clients']) or 'none'}): "
+              f"routine tools for {st['approval_window_minutes']} min, ends when the phone locks; apps end after "
+              f"{st['idle_minutes']} min idle, Claude " + (f"after {idle} min idle" if idle else "has no idle cutoff"))
+        print(f"Always a fresh fingerprint (sensitive): {', '.join(st['sensitive_tools'])} + payment apps/links/buttons")
+        print(f"Jarvis mode skips prompts for routine tools: {'yes' if st['jarvis_routine_free'] else 'no'}")
+        print(f"Trusted Rose apps: {', '.join(st['trusted']) or 'none'}")
         for who, left in st["windows"].items():
             if left.get("session"):
-                print(f"  open app session: {who} ({left['read_s']} s left)")
+                print(f"  open session: {who} ({left['read_s'] // 60} min {left['read_s'] % 60} s left)")
             else:
                 print(f"  open window: {who} (reads {left['read_s']} s, changes {left['change_s']} s left)")
     elif cmd == "test":
@@ -1659,6 +1804,9 @@ def cli(argv: list[str]) -> int:  # noqa: C901 (one branch per subcommand)
         update_settings({"approval_mode": "passphrase"})
         end_windows("fingerprint disabled")
         print("Back to passphrase approvals.")
+    elif cmd == "end":
+        n = end_windows("ended from the CLI")
+        print(f"Ended {n} open window(s)/session(s). The next remote action asks for the fingerprint again.")
     elif cmd == "lost":
         if not args or args[0] not in ("on", "off"):
             print(f"Lost-phone mode is {'ON' if lost_armed() else 'off'}. Usage: rose fingerprint lost on|off")
@@ -1671,6 +1819,6 @@ def cli(argv: list[str]) -> int:  # noqa: C901 (one branch per subcommand)
                                     if args[0] == "on" else "off."))
     else:
         print("Usage: rose fingerprint register [--name N] | register-app [--name N] | test | enable | disable | status | list | "
-              "remove <name> | lost on|off")
+              "remove <name> | end | lost on|off")
         return 1
     return 0

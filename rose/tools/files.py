@@ -176,10 +176,39 @@ def move_file(source: str, destination: str, confirm: bool = False) -> str:
     return f"Moved {src} -> {dst}"
 
 
+def _expand_braces(pat: str) -> list[str]:
+    """'*.{py,ts}' -> ['*.py', '*.ts'] (fnmatch has no braces)."""
+    m = re.search(r"\{([^{}]*)\}", pat)
+    if not m:
+        return [pat]
+    return [x for alt in m.group(1).split(",") for x in _expand_braces(pat[:m.start()] + alt + pat[m.end():])]
+
+
+def name_matcher(name_pattern: str):
+    """Matcher(relative_path, name) for a glob: several globs split by ',', '|' or spaces; braces expanded;
+    a glob with '/' (or '**') matches the path under root, else the file name. Case-insensitive."""
+    pats = [p for whole in _expand_braces((name_pattern or "*").strip().lower())
+            for p in re.split(r"[,|\s]+", whole) if p] or ["*"]
+    path_pats, name_pats = [], []
+    for p in pats:
+        if "/" in p:
+            p = p.lstrip("./") or "*"
+            path_pats += [p, p.replace("**/", "")] if "**/" in p else [p]
+        else:
+            name_pats.append(p.replace("**", "*"))
+
+    def match(rel: str, name: str) -> bool:
+        rel, name = rel.lower(), name.lower()
+        return any(fnmatch.fnmatch(name, p) for p in name_pats) or any(fnmatch.fnmatch(rel, p) for p in path_pats)
+    return match
+
+
 def search_files(
     root: str, name_pattern: str = "*", contains: str = "", max_results: int = 50
 ) -> str:
-    """Find files under root by name glob, optionally containing text."""
+    """Find files under root by name glob ('*.py', 'src/**/*.ts', '*.{js,ts}', several: '*.md,*.txt'),
+    optionally containing text."""
+    match = name_matcher(name_pattern)
     base = _resolve(root)
     if not base.is_dir():
         raise ToolError(f"Not a directory: {base}")
@@ -190,9 +219,9 @@ def search_files(
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "node_modules"]
         for name in filenames:
-            if not fnmatch.fnmatch(name.lower(), name_pattern.lower()) or is_secret_name(name):
-                continue
             fp = Path(dirpath) / name
+            if not match(fp.relative_to(base).as_posix(), name) or is_secret_name(name):
+                continue
             if needle:
                 try:
                     if fp.stat().st_size > limit or needle not in fp.read_text(errors="ignore").lower():

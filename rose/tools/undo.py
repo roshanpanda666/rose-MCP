@@ -101,7 +101,7 @@ def _before(tool: str, kw: dict) -> dict | None:
         while not top.parent.exists():
             top = top.parent
         return {"kind": "remove_new_dir", "path": str(top)}
-    if tool in ("move_window", "arrange_window", "tile_windows", "workspace"):
+    if tool in ("move_window", "arrange_window", "tile_windows", "workspace", "minimize_window", "resize_window"):
         return {"kind": "windows", "windows": _windows_snapshot()}
     if tool == "set_quick_setting":
         from rose.tools import quick

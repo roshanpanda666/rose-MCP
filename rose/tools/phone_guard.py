@@ -87,10 +87,14 @@ class Scrcpy:
     Use as a context manager; read() returns the next chunk, b"" at the end."""
 
     def __init__(self, camera: str | None = None, mic: bool = False, max_size: int = 1280,
-                 bit_rate: int = 4_000_000):
+                 bit_rate: int = 4_000_000, max_fps: int = 0, framed: bool = False, torch: bool = False):
         if bool(camera) == bool(mic):
             raise ValueError("camera or mic")
         self.camera, self.mic, self.max_size, self.bit_rate = camera, mic, max_size, bit_rate
+        # framed: scrcpy's 12-byte packet headers instead of a raw stream, so packets() can mark where each
+        # frame ends and a decoder shows it at once (the live view), not one frame late.
+        self.max_fps, self.framed = max_fps, framed
+        self.torch = torch  # flashlight on for this session; Android turns it off when the camera closes
         self.proc: subprocess.Popen | None = None
         self.sock: socket.socket | None = None
         self.port = ""
@@ -112,11 +116,17 @@ class Scrcpy:
         if not self.port.isdigit():
             raise ToolError("Couldn't open an ADB tunnel to the phone.")
         self._base = base
-        opts = [f"scid={scid}", "log_level=warn", "tunnel_forward=true", "raw_stream=true", "control=false",
+        stream = (["send_device_meta=false", "send_frame_meta=true", "send_dummy_byte=false"] if self.framed
+                  else ["raw_stream=true"])
+        opts = [f"scid={scid}", "log_level=warn", "tunnel_forward=true", *stream, "control=false",
                 "cleanup=false"]
         if self.camera:
             opts += ["video=true", "audio=false", "video_source=camera", f"camera_facing={self.camera}",
                      f"max_size={self.max_size}", f"video_bit_rate={self.bit_rate}"]
+            if self.max_fps:
+                opts.append(f"max_fps={self.max_fps}")
+            if self.torch:
+                opts.append("camera_torch=true")
         else:
             opts += ["video=false", "audio=true", "audio_source=mic", "audio_codec=raw"]
         cmd = f"CLASSPATH={REMOTE_JAR} app_process / com.genymobile.scrcpy.Server {SCRCPY_VERSION} " + " ".join(opts)
@@ -162,6 +172,34 @@ class Scrcpy:
             return self.sock.recv(65536)
         except OSError:
             return b""
+
+    def packets(self):
+        """framed=True only: yield H.264 ready for a decoder (config packets as they are, frames followed by an
+        AUD so the decoder emits each frame the moment it arrives). Ends when the stream stops."""
+        buf = bytearray()
+
+        def need(n: int) -> None:
+            while len(buf) < n:
+                chunk = self.read()
+                if not chunk:
+                    raise EOFError
+                buf.extend(chunk)
+
+        try:
+            need(4)  # codec id ("h264")
+            del buf[:4]
+            while True:
+                need(12)
+                if buf[0] & 0x80:  # session packet (new video size): no payload
+                    del buf[:12]
+                    continue
+                flags, size = struct.unpack(">QI", bytes(buf[:12]))
+                need(12 + size)
+                data = bytes(buf[12:12 + size])
+                del buf[:12 + size]
+                yield data if (flags >> 62) & 1 else data + AUD
+        except EOFError:
+            return
 
     def stop(self) -> None:
         if self.sock:
@@ -368,10 +406,32 @@ def phone_location(refresh: bool = False) -> dict:
 
 # ---------------- camera ----------------
 
-def _grab_jpeg(camera: str, settle: float = 1.8, max_size: int = 1600) -> bytes:
+DARK_LUMA = 40  # mean brightness (0-255) below which a picture counts as dark: ROSE turns the torch on
+
+
+def luma(jpeg: bytes) -> float:
+    """Mean brightness 0-255 of a JPEG (decoded at 1/8 size: ~1 ms). 255 when it can't be read."""
+    from io import BytesIO
+
+    from PIL import Image as PILImage, ImageStat
+    try:
+        im = PILImage.open(BytesIO(jpeg))
+        im.draft("L", (im.width // 8 or 1, im.height // 8 or 1))
+        return float(ImageStat.Stat(im.convert("L")).mean[0])
+    except Exception:
+        return 255.0
+
+
+def auto_torch(camera: str) -> bool:
+    """Use the flashlight when the picture is dark? Back camera only (front cameras have no LED)."""
+    from rose.config import load_config
+    return camera == "back" and bool(load_config().get("phone_camera_auto_torch", True))
+
+
+def _grab_jpeg(camera: str, settle: float = 1.8, max_size: int = 1600, torch: bool = False) -> bytes:
     """One photo: stream the camera for `settle` seconds (auto-exposure), keep the last decoded frame."""
     buf = bytearray()
-    with Scrcpy(camera=camera, max_size=max_size, bit_rate=8_000_000) as s:
+    with Scrcpy(camera=camera, max_size=max_size, bit_rate=8_000_000, torch=torch) as s:
         end = time.time() + settle
         while time.time() < end:
             chunk = s.read()
@@ -393,10 +453,92 @@ def phone_photo(camera: Literal["back", "front"] = "back") -> list:
     """Take a photo with the phone's back or front camera (no shutter sound; Android shows its camera dot).
     Saved under ~/rose/phone."""
     from mcp.server.mcpserver import Image
-    jpg = _grab_jpeg(camera)
+
+    from rose.tools import phone_cam
+    st = phone_cam._state()
+    # The live view holds the camera: save its newest frame (only when it shows the camera asked for).
+    jpg = phone_cam.live_jpeg() if st.get("camera") == camera else None
+    if jpg is None and phone_cam._active():
+        raise ToolError(f"The phone camera live view is using the {st.get('camera', 'other')} camera; "
+                        "stop it (phone_camera_live_stop) first.")
+    lit = ""
+    if jpg is None:
+        jpg = _grab_jpeg(camera)
+        if auto_torch(camera) and luma(jpg) < DARK_LUMA:  # too dark: once more with the flashlight on
+            try:
+                jpg, lit = _grab_jpeg(camera, torch=True), " Too dark, so the flashlight was on (now off again)."
+            except ToolError:
+                pass  # no torch on this phone: keep the dark photo
     path = _out(f"photo-{_stamp()}-{camera}.jpg")
     path.write_bytes(jpg)
-    return [f"Phone {camera} camera photo saved to {path}.", Image(data=jpg, format="jpeg")]
+    return [f"Phone {camera} camera photo saved to {path}.{lit}", Image(data=jpg, format="jpeg")]
+
+
+CAMERA_DIR = "/sdcard/DCIM/Camera"
+# Front-camera hints for the camera app: each maker reads a different extra, the rest are ignored.
+SELFIE_INTENT = ("am start -W -a android.media.action.STILL_IMAGE_CAMERA --ei android.intent.extras.CAMERA_FACING 1 "
+                 "--ei android.intent.extras.LENS_FACING_FRONT 1 --ez android.intent.extra.USE_FRONT_CAMERA true")
+SHUTTER_RE = re.compile(r"\b(shutter|take (a )?(photo|picture|selfie)|capture( button)?|camera button)\b", re.I)
+PHOTO_EXT = (".jpg", ".jpeg", ".heic", ".heif", ".png", ".webp")
+
+
+def _newest_camera_file() -> str:
+    out = str(phone._adb("shell", f"ls -t {CAMERA_DIR} 2>/dev/null | head -n 8", timeout=15))
+    return next((n.strip() for n in out.splitlines()
+                 if n.strip().lower().endswith(PHOTO_EXT) and "/" not in n), "")
+
+
+def _shutter(nodes: list[dict]) -> dict | None:
+    for n in nodes:
+        label = f"{n['desc']} {n['text']} {n['id'].rsplit('/', 1)[-1].replace('_', ' ')}"
+        if n["clickable"] and SHUTTER_RE.search(label) and "video" not in label.lower():
+            return n
+    return None
+
+
+def phone_selfie(delay: int = 0) -> list:
+    """Selfie with the phone's own camera app (front camera, the app's processing, saved in the phone's gallery and
+    ~/rose/phone). One call. delay: seconds to wait before the shutter (0-10). phone_photo = silent, no app."""
+    from mcp.server.mcpserver import Image
+
+    from rose.tools import phone_actions, phone_cam
+    if phone_cam._active():
+        raise ToolError("The phone camera live view is using the camera; stop it (phone_camera_live_stop) first.")
+    phone_actions._awake()  # a locked phone: clear error, nothing opened
+    before = _newest_camera_file()
+    phone._adb("shell", SELFIE_INTENT, timeout=20)
+    time.sleep(1.5 + max(0, min(int(delay), 10)))
+    button = phone_actions._wait_ui(_shutter, 3)
+    if button:
+        phone_actions._tap(button)
+    else:  # no labelled shutter: the camera key works in most camera apps
+        phone._shell("input", "keyevent", "KEYCODE_CAMERA")
+    name, end = "", time.monotonic() + 10
+    while time.monotonic() < end:
+        time.sleep(0.7)
+        name = _newest_camera_file()
+        if name and name != before:
+            break
+    else:
+        name = ""
+    phone._shell("input", "keyevent", "KEYCODE_HOME")  # close the camera app: camera off
+    if not name:
+        raise ToolError("The camera app opened but no new photo appeared (no shutter found). phone_photo"
+                        "(camera='front') takes one without the app.")
+    time.sleep(0.5)  # the app may still be writing the file
+    local = _out(f"selfie-{_stamp()}{Path(name).suffix.lower()}")
+    phone._adb("pull", "-a", f"{CAMERA_DIR}/{name}", str(local), timeout=120)
+    text = f"Selfie taken with the phone's camera app: {name} in its gallery, copy at {local}."
+    try:
+        from io import BytesIO
+
+        from PIL import Image as PILImage
+        pic = PILImage.open(local).convert("RGB")
+        buf = BytesIO()
+        pic.save(buf, format="JPEG", quality=85)
+        return [text, Image(data=buf.getvalue(), format="jpeg")]
+    except Exception:  # HEIC without a decoder: the file is still on disk
+        return [text + " (Can't preview this image format.)"]
 
 
 # ---------------- microphone ----------------

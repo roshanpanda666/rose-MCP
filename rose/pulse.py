@@ -48,7 +48,7 @@ GROUPS = (
     ("new_project", "dev"), ("open_project", "dev"), ("list_projects", "dev"), ("hand_to_claude", "dev"),
     ("forge_", "bridge"), ("bridge_", "bridge"), ("freellm_", "bridge"), ("claude_job", "bridge"),
     ("ui_", "screen"), ("screen_", "screen"), ("take_screenshot", "screen"), ("click_on_screen", "screen"),
-    ("find_on_screen", "screen"), ("mouse_", "screen"), ("type_text", "screen"), ("press_keys", "screen"),
+    ("find_on_screen", "screen"), ("jarvis_", "screen"), ("mouse_", "screen"), ("type_text", "screen"), ("press_keys", "screen"),
     ("scroll", "screen"), ("webcam_", "screen"), ("recording_", "screen"), ("motion_", "screen"),
     ("read_file", "files"), ("write_file", "files"), ("edit_file", "files"), ("list_dir", "files"),
     ("search_files", "files"), ("copy_file", "files"), ("move_file", "files"), ("trash_file", "files"),

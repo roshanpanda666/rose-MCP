@@ -112,7 +112,10 @@ def set_lockdown(on: bool) -> str:
 
 
 def end_grant() -> str:
-    return "Grant ended." if guard.end_grant("desktop") else "No grant was active."
+    from rose import fingerprint
+    had_grant = guard.end_grant("desktop")
+    windows = fingerprint.end_windows("ended from the dashboard")
+    return "Approvals ended." if had_grant or windows else "No approval was active."
 
 
 def save_tunnel(provider: str, domain: str) -> str:
@@ -925,8 +928,8 @@ def phone_call_control(action: str) -> str:
     return _pc().phone_call_control(action)
 
 
-def phone_alarm(time: str = "", timer_minutes: float = 0, label: str = "") -> str:
-    return _pc().phone_alarm(time, float(timer_minutes or 0), label)
+def phone_alarm(time: str = "", timer_minutes: float = 0, label: str = "", action: str = "set") -> str:
+    return _pc().phone_alarm(time, float(timer_minutes or 0), label, action=action)
 
 
 def phone_open_url(url: str) -> str:
@@ -1201,6 +1204,47 @@ def failure_summary(days: int = 7) -> dict:
     r = failures.report(int(days))
     r.pop("markdown", None)
     return r
+
+
+# ---------------- Jarvis mode (rose/jarvis.py; the watcher lives in the `rose serve` process) ----------------
+
+def jarvis_status() -> dict:
+    """Mode (off / running / paused + why) for the dashboard card; no screen content."""
+    from rose import jarvis, jarvis_hotkey
+    try:
+        s = jarvis.status()
+    except Exception as e:
+        s = {"running": False, "mode": "off", "error": str(e) or type(e).__name__}
+    s["hotkey_config"] = jarvis_hotkey.spec()
+    return s
+
+
+def jarvis_start(monitor: int | None = None) -> dict:
+    """The Start button: a user-initiated start (same start rules as everywhere: pause rules, lockdown)."""
+    from rose import jarvis
+    return jarvis.start("dashboard", monitor)
+
+
+def jarvis_stop() -> str:
+    from rose import jarvis
+    return jarvis.stop("stopped from the dashboard")
+
+
+def jarvis_hotkey_set(combo: str) -> dict:
+    """Save the Jarvis hotkey (e.g. super+j; empty = off) and say if the desktop already uses it."""
+    from rose import jarvis_hotkey
+    try:
+        spec = jarvis_hotkey.validate(combo)
+    except ValueError as e:
+        raise ValueError(f"Not a usable shortcut: {e}") from None
+    update_settings({"jarvis_hotkey": spec or "off"})
+    return {"hotkey": spec, "conflicts": jarvis_hotkey.desktop_conflicts(spec)}
+
+
+def jarvis_hotkey_conflicts(combo: str = "") -> dict:
+    from rose import jarvis_hotkey
+    spec = jarvis_hotkey.validate(combo) if combo else jarvis_hotkey.spec()
+    return {"hotkey": spec, "conflicts": jarvis_hotkey.desktop_conflicts(spec)}
 
 
 METHODS = {name: fn for name, fn in globals().items()

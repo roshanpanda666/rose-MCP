@@ -120,6 +120,68 @@ def bluetooth_devices() -> list[dict]:
             for (addr, name), info in zip(devs, infos, strict=True)]
 
 
+def _bt_is_powered() -> bool:
+    return "Powered: yes" in _bt("show", timeout=5)
+
+
+def bluetooth_power(state: Literal["on", "off"]) -> str:
+    """Turn the laptop's Bluetooth adapter on or off (bluetoothctl power on|off)."""
+    state = str(state).strip().lower()  # type: ignore[assignment]
+    state = {"true": "on", "yes": "on", "1": "on", "false": "off", "no": "off", "0": "off"}.get(state, state)
+    if state not in ("on", "off"):
+        raise ToolError(f"Use on or off, not '{state}'.")
+    on = state == "on"
+    if _bt_is_powered() == on:
+        return f"Bluetooth already {state}."
+    out = _bt("power", state)
+    if on and not _bt_is_powered():
+        # Soft-blocked by GNOME's Bluetooth toggle (rfkill): clear it the way GNOME does, then retry.
+        from rose.tools.quick import _busbool
+        try:
+            _busbool("BluetoothAirplaneMode", False)
+        except Exception:
+            pass
+        out = _bt("power", "on")
+    if _bt_is_powered() != on:
+        raise ToolError(f"Couldn't turn Bluetooth {state}. {out.strip()[-160:] or 'No Bluetooth adapter found?'}")
+    return f"Bluetooth {state}."
+
+
+def _on_off(state: str) -> str:
+    state = str(state).strip().lower()
+    state = {"true": "on", "yes": "on", "1": "on", "false": "off", "no": "off", "0": "off"}.get(state, state)
+    if state not in ("on", "off"):
+        raise ToolError(f"Use on or off, not '{state}'.")
+    return state
+
+
+def wifi_power(state: Literal["on", "off"], confirm: bool = False, undo_after: int = 120) -> str:
+    """Turn the laptop's Wi-Fi radio on or off (nmcli radio wifi on|off). Off cuts ROSE's link: confirm=true,
+    auto-undone after undo_after seconds."""
+    from rose.tools import quick
+
+    state = _on_off(state)
+    if (_out(["nmcli", "radio", "wifi"]) == "enabled") == (state == "on"):
+        return f"Wi-Fi already {state}."
+    if state == "on":
+        run(["nmcli", "radio", "wifi", "on"])
+        return "Wi-Fi on."
+    return quick._network_cut("wifi_off", ["nmcli", "radio", "wifi", "off"], ["nmcli", "radio", "wifi", "on"],
+                              confirm, undo_after)
+
+
+def caffeine_mode(state: Literal["on", "off"]) -> str:
+    """Turn the GNOME Caffeine extension on or off (on = screen and laptop stay awake)."""
+    from rose.tools import quick
+
+    state = _on_off(state)
+    if not quick.CAFFEINE_SCHEMAS.exists():
+        raise ToolError("The Caffeine GNOME extension isn't installed.")
+    if (quick._gset(quick.CAFFEINE, "user-enabled") == "true") == (state == "on"):
+        return f"Caffeine already {state}."
+    return quick.set_quick_setting("caffeine", state)
+
+
 def bluetooth_connect(device: str, connect: bool = True) -> str:
     """Connect/disconnect a paired Bluetooth device (name part or address)."""
     devs = bluetooth_devices()
@@ -262,22 +324,54 @@ def stop_process(target: str, confirm: bool = False) -> str:
 
 # ---------------- user-defined command presets ----------------
 
+def _docker_stop_all() -> dict:
+    """Stop every running container (one call instead of ps + a stop per container)."""
+    if not shutil.which("docker"):
+        raise ToolError("Docker isn't installed.")
+    try:
+        ids = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True, timeout=20).stdout.split()
+        if not ids:
+            return {"exit_code": 0, "output": "No running containers."}
+        p = subprocess.run(["docker", "stop", *ids], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise ToolError("docker stop took too long and was stopped.") from None
+    out = (p.stdout + ("\n" + p.stderr if p.stderr.strip() else "")).strip()
+    return {"exit_code": p.returncode, "output": f"Stopped {len(ids)} container(s).\n{out}"[-MAX_OUTPUT:]}
+
+
+# Built-in presets for fixed jobs, so they take one run_command call instead of several tool calls. A user
+# preset with the same name ([commands] in config.toml) wins.
+BUILTIN_PRESETS: dict[str, list[str] | tuple[str, object]] = {
+    "docker-ps": ["docker", "ps", "--format", "{{.Names}}\t{{.Status}}"],
+    "docker-stop-all": ("stop every running container", _docker_stop_all),
+    "docker-desktop-stop": ["systemctl", "--user", "stop", "docker-desktop"],
+    "docker-desktop-start": ["systemctl", "--user", "start", "docker-desktop"],
+}
+
+
 def _presets() -> dict[str, list[str]]:
     cmds = load_config().get("commands", {}) or {}
     return {k: v for k, v in cmds.items() if isinstance(v, list) and v and all(isinstance(a, str) for a in v)}
 
 
 def list_commands() -> dict:
-    """User command presets ([commands] in config.toml)."""
-    return {name: " ".join(argv) for name, argv in _presets().items()} or \
-        {"(none)": "Add presets under [commands] in ~/.config/rose/config.toml"}
+    """Command presets: yours ([commands] in config.toml) and built-ins (marked)."""
+    user = {name: " ".join(argv) for name, argv in _presets().items()}
+    builtin = {name: (v[0] if isinstance(v, tuple) else " ".join(v)) + " (built-in)"
+               for name, v in BUILTIN_PRESETS.items() if name not in user}
+    return {**user, **builtin}
 
 
 def run_command(name: str) -> dict:
-    """Run a preset by name (fixed command, no arguments)."""
+    """Run a preset by name (fixed command, no arguments; list_commands shows them)."""
     presets = _presets()
+    if name not in presets and name in BUILTIN_PRESETS:
+        b = BUILTIN_PRESETS[name]
+        if isinstance(b, tuple):
+            return b[1]()
+        presets = {name: list(b)}
     if name not in presets:
-        raise ToolError(f"No preset '{name}'. Available: {list(presets) or 'none'}")
+        raise ToolError(f"No preset '{name}'. Available: {list(presets) + [n for n in BUILTIN_PRESETS if n not in presets]}")
     argv = [os.path.expanduser(a) for a in presets[name]]
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=display_env(),

@@ -77,7 +77,7 @@ def run(full: bool = False, port: int | None = None, phone: bool = False) -> int
         if isinstance(orig, str):
             await c("clipboard_write", {"text": orig})
         rec("list_monitors", isinstance(J(await c("list_monitors", {})), list))
-        r = await c("take_screenshot", {"monitor": 0})
+        r = await c("take_screenshot", {"monitor": 0, "include_image": True})
         rec("take_screenshot", len(imgs(r)) == 1)
         rec("list_apps", "Calculator" in str(J(await c("list_apps", {"filter": "calc"}))))
         rec("list_windows", isinstance(J(await c("list_windows", {})), list))
@@ -214,7 +214,8 @@ def run(full: bool = False, port: int | None = None, phone: bool = False) -> int
                            ("list_projects", {"query": "rose"}), ("activity_today", {}), ("standup", {}),
                            ("clipboard_history", {}), ("today_overview", {}), ("failure_report", {"days": 1}), ("project_radar", {"check_ci": False}),
                            ("claude_job_status", {}), ("memory_list", {"limit": 3}),
-                           ("sort_downloads", {"dry_run": True}), ("screen_frame", {"max_side": 320})]:
+                           ("sort_downloads", {"dry_run": True}), ("screen_frame", {"max_side": 320}),
+                           ("jarvis_status", {}), ("jarvis_look", {"query": "ROSE"})]:  # off: no screen read
             await ok(tool, args)
         for tool, args in [("freellm_info", {}), ("docker", {}), ("package_updates", {}), ("phone_devices", {}),
                            ("screen_ocr", {"copy": False}), ("find_on_screen", {"target": "ROSE"}),
@@ -459,7 +460,7 @@ clipboard_history today_overview failure_report project_radar claude_job_status 
 memory_forget memory_write memory_link memory_recall memory_graph
 sort_downloads screen_frame freellm_info docker package_updates phone_devices screen_ocr
 find_on_screen explain_error git_status git_diff_summary git_log_today project_tasks git_branch project_logs
-create_folder edit_file copy_file zip_files unzip_file trash_file agent_browser_status"""
+create_folder edit_file copy_file zip_files unzip_file trash_file agent_browser_status jarvis_status jarvis_look"""
 _FULL = """open_app focus_window close_window open_url open_path mouse_click scroll type_text press_keys webcam_capture
 speak forge_run forge_status bridge_post schedule_add schedule_remove ui_click ui_read ui_fill
 ui_enable_app_accessibility browser_start browser_open browser_tabs browser_fill browser_click browser_read
@@ -471,8 +472,13 @@ _PHONE_CHECK = {"phone_call": "call", "phone_message": "message", "phone_lost_mo
                 "phone_stop_sound": "lost_mode", "phone_power": "reboot", "phone_mic_record": "listen_live",
                 "phone_speak": "hold_to_talk", "phone_photo": "lost_mode"}
 _MANUAL = {
+    "rose_tools": "voice-profile dispatcher (hidden in the full profile); unit-tested in tests/test_improvements.py",
+    "rose_tool": "voice-profile dispatcher (hidden in the full profile); unit-tested in tests/test_improvements.py",
     "power_control": "sleeps/restarts the laptop",
     "bluetooth_connect": "needs a paired device nearby",
+    "bluetooth_power": "switching Bluetooth off drops headsets; unit-tested in tests/test_core_tools.py",
+    "wifi_power": "Wi-Fi off cuts ROSE's own link; unit-tested in tests/test_core_tools.py",
+    "caffeine_mode": "changes the laptop's sleep behaviour; unit-tested in tests/test_core_tools.py",
     "git_commit": "creates a real commit", "project_run": "starts a project's task", "new_project": "creates a project in ~/0x",
     "hand_to_claude": "opens Claude Code and uses quota", "open_project": "opens VS Code windows",
     "run_routine": "runs user routines (apps, music)", "save_routine": "changes user routines",
@@ -482,15 +488,31 @@ _MANUAL = {
     "arrange_window": "moves user windows", "tile_windows": "moves user windows",
     "recording_start": "records the screen", "recording_stop": "pairs with recording_start",
     "webcam_live_frame": "camera on", "webcam_live_stream": "camera on", "webcam_live_stop": "pairs with stream",
+    "phone_camera_live_stream": "phone camera on", "phone_camera_live_frame": "needs the phone camera stream",
+    "phone_camera_live_stop": "pairs with stream",
     "screen_live_stream": "streams the screen", "screen_live_stop": "pairs with stream",
     "mic_live_start": "microphone on", "mic_live_stop": "pairs with mic_live_start",
     "motion_watch_start": "camera on", "motion_events": "needs motion_watch", "motion_watch_stop": "pairs with start",
     "phone_connect": "changes the phone link", "phone_open_app": "acts on the phone", "phone_tap": "acts on the phone",
     "phone_swipe": "acts on the phone", "phone_type": "acts on the phone", "phone_key": "acts on the phone",
     "phone_click_text": "acts on the phone", "phone_media": "acts on the phone", "phone_setting": "may cut the link",
-    "phone_screen": "acts on the phone", "phone_alarm": "sets a real alarm", "phone_open_url": "acts on the phone",
+    "phone_screen": "acts on the phone", "phone_alarm": "sets a real alarm", "phone_open_url": "acts on the phone", "phone_display": "acts on the phone",
     "phone_scroll": "acts on the phone", "send_to_phone": "pushes a file to the phone",
     "phone_get_files": "pulls files from the phone",
+    "phone_selfie": "takes a real photo with the phone camera app; unit-tested in tests/test_token_lean.py",
+    "claude_usage": "clicks through the Claude desktop app; unit-tested in tests/test_token_lean.py",
+    "jarvis_start": "watches the live screen; unit-tested in tests/test_jarvis.py",
+    "jarvis_stop": "pairs with jarvis_start",
+    "set_timer": "starts a real systemd timer that notifies and chimes; unit-tested in tests/test_jarvis_extras.py",
+    "run_steps": "runs other tools' live actions; unit-tested in tests/test_jarvis_extras.py",
+    "where_am_i": "reads the live focus/pointer; unit-tested in tests/test_sync.py",
+    "minimize_window": "moves user windows", "resize_window": "moves user windows",
+    "click_here": "clicks on the live desktop", "mouse_drag": "drags on the live desktop",
+    "screen_marks": "reads the live screen; unit-tested in tests/test_sync.py",
+    "click_mark": "clicks on the live desktop; unit-tested in tests/test_sync.py",
+    "image_osint": "sends image URLs to public services; unit-tested in tests/test_osint.py",
+    "place_lookup": "queries OpenStreetMap Nominatim; unit-tested in tests/test_osint.py",
+    "own_asset_check": "queries breach/DNS/username services; unit-tested in tests/test_osint.py",
 }
 PLAN: dict[str, str] = {
     **{t: "default" for t in _DEFAULT.split()}, **{t: "full (rose selftest --full)" for t in _FULL.split()},

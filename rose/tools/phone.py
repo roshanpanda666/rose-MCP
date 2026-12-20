@@ -27,7 +27,7 @@ from rose.config import ROSE_HOME, load_config
 
 ADDR_RE = re.compile(r"^[\w.:\[\]-]+:\d{2,5}$")
 PKG_RE = re.compile(r"^[a-zA-Z][\w]*(\.[\w]+)+$")
-PREVIEW_SIDE = 1280
+PREVIEW_SIDE = 1024  # phone_screenshot preview: ~630 image tokens for a 20:9 screen (1280: ~980)
 KNOWN_APPS = {
     "whatsapp": "com.whatsapp", "youtube": "com.google.android.youtube", "chrome": "com.android.chrome",
     "gmail": "com.google.android.gm", "maps": "com.google.android.apps.maps", "spotify": "com.spotify.music",
@@ -470,12 +470,36 @@ def screencap(timeout: float = 30) -> bytes:
     return _adb("exec-out", "screencap", "-p", binary=True, timeout=timeout)
 
 
-def phone_screenshot() -> list:
-    """Phone screenshot (preview image + size). phone_tap/phone_swipe take coordinates in this preview."""
+def _screen_labels() -> str:
+    """The phone screen as text (screen tree labels, '*' = tappable), or '' when the tree has nothing."""
+    from rose.tools import phone_actions
+    try:
+        phone_actions._awake()
+        nodes = [n for n in phone_actions._ui() if n["text"] or n["desc"]]
+    except Exception:
+        return ""
+    lines, seen = [], set()
+    for n in nodes:
+        label = " ".join((n["text"] or n["desc"]).split())[:80]
+        if label in seen:
+            continue
+        seen.add(label)
+        lines.append(("* " if n["clickable"] else "  ") + label)
+    return "\n".join(lines[:120])
+
+
+def phone_screenshot(include_image: bool = False) -> list | str:
+    """Phone screen as text (labels from the screen tree, * = tappable; tap with phone_click_text). include_image
+    =true adds a preview image (phone_tap/phone_swipe coordinates are in it); the image is also sent when the
+    screen has no readable labels."""
     global _last
     from mcp.server.mcpserver import Image
     from PIL import Image as PILImage
 
+    if not include_image:
+        labels = _screen_labels()
+        if labels:
+            return "Phone screen (screen tree; * = tappable, tap with phone_click_text):\n" + labels
     png = screencap()
     try:
         img = PILImage.open(BytesIO(png)).convert("RGB")

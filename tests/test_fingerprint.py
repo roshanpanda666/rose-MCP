@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+import time
 
 import pytest
 from cryptography.hazmat.primitives import hashes
@@ -122,7 +123,9 @@ def fpmode(base, settings, monkeypatch):
     """Fingerprint mode on, one registered passkey, remote caller 'Claude (test)'."""
     authn, _ = _register(base)
     # read tier off: these tests drive the window mechanics with read tools (the read tier has its own tests)
-    settings(approval_mode="fingerprint", fingerprint_window_minutes=5, fingerprint_free_reads=False)
+    # session clients off: these tests drive plain windows with a "Claude (test)" caller (sessions have their own tests)
+    settings(approval_mode="fingerprint", fingerprint_window_minutes=5, fingerprint_free_reads=False,
+             fingerprint_session_clients=[])
     who = {"c": "Claude (test)"}
     monkeypatch.setattr(guard, "caller", lambda: who["c"])
     return {"authn": authn, "passphrase": base, "who": who}
@@ -290,10 +293,10 @@ def test_app_session_works_while_lock_state_unknown(fpmode, settings, phone):
     fpmode["who"]["c"] = "Phone app"
     read = guard.guarded("memory_recall", lambda query="x": "facts", read_only=True)
     change = guard.guarded("open_app", lambda app="x": "opened", read_only=False)
-    call = guard.guarded("phone_call", lambda: "called", read_only=False)
+    fresh = guard.guarded("hand_to_claude", lambda task="t": "handed", read_only=False)
     _approve(fpmode["authn"], read()["approval_id"])
     phone("unknown")
-    assert read(query="open it")["content"] == "facts" and change(app="ROSE") == "opened" and call() == "called"
+    assert read(query="open it")["content"] == "facts" and change(app="ROSE") == "opened" and fresh() == "handed"
     _age_window("Phone app", last_used=11 * 60)  # the idle timeout still ends it
     parked = read(query="again")
     assert parked["status"] == "approval_required" and parked["phone_lock_state"] == "unknown"
@@ -414,11 +417,11 @@ def test_fallback_needs_passphrase_and_physical_key(fpmode, monkeypatch):
 
 
 def test_fallback_approval_grants_promised_session_even_when_action_fails(fpmode, settings, monkeypatch):
-    """The approval says 'approving also lets <caller> use every ROSE tool for 20 minutes': approving it
+    """The approval says 'approving also lets <caller> run routine ROSE tools for 20 minutes': approving it
     with the laptop fallback must open that session for the same caller, even when the approved call fails
     (e.g. click_on_screen while the approval page itself is the active window)."""
     monkeypatch.setattr(physkey, "wait_for_key", lambda key, timeout: True)
-    settings(fingerprint_app_session_minutes=20, fingerprint_trusted_clients=["Phone app", "Claude (test)"])
+    settings(fingerprint_approval_window_minutes=20, fingerprint_trusted_clients=["Phone app", "Claude (test)"])
 
     def broken_click(target: str = "") -> str:
         raise ToolError("nothing to click: the approval page is the active window")
@@ -801,35 +804,37 @@ def test_trusted_app_old_behaviour_when_turned_off(fpmode, settings):
 
 # ---------------- the Rose app session (one fingerprint, up to an hour) ----------------
 
-def test_app_session_one_fingerprint_covers_every_tool(fpmode, settings):
-    settings(fingerprint_app_session_minutes=60, fingerprint_idle_minutes=10)
+def test_app_session_one_fingerprint_covers_every_routine_tool(fpmode, settings):
+    settings(fingerprint_approval_window_minutes=60, fingerprint_idle_minutes=10)
     fpmode["who"]["c"] = "Phone app"
     read = guard.guarded("system_status", lambda: ["w"], read_only=True)
     change = guard.guarded("focus_window", lambda: "focused", read_only=False)
-    call = guard.guarded("phone_call", lambda: "called", read_only=False)
+    fresh = guard.guarded("hand_to_claude", lambda task="t": "handed", read_only=False)
     cam = guard.guarded("webcam_capture", lambda: "photo", read_only=False)
+    call = guard.guarded("phone_call", lambda: "called", read_only=False)
     first = read()
     assert first["status"] == "approval_required" and "60 minutes" in first["action"]
     assert _approve(fpmode["authn"], first["approval_id"])["status"] == "done"
-    assert read() == ["w"] and change() == "focused" and call() == "called" and cam()["content"] == "photo"
+    assert read() == ["w"] and change() == "focused" and fresh() == "handed" and cam()["content"] == "photo"
+    assert call()["status"] == "approval_required"  # sensitive: never covered by the session
     _age_window("Phone app", change_until=50 * 60, until=50 * 60)  # 50 min in, still covered
-    assert call() == "called"
+    assert fresh() == "handed"
     _age_window("Phone app", change_until=11 * 60, until=11 * 60)  # past the hour: asks again
     assert read()["status"] == "approval_required"
 
 
 def test_app_session_opened_by_a_fresh_call(fpmode, settings):
     fpmode["who"]["c"] = "Phone app"
-    call = guard.guarded("phone_call", lambda: "called", read_only=False)
+    call = guard.guarded("hand_to_claude", lambda task="t": "handed", read_only=False)
     parked = call()
     assert parked["status"] == "approval_required"
     assert _approve(fpmode["authn"], parked["approval_id"])["status"] == "done"
-    assert call() == "called"
+    assert call() == "handed"
     assert guard.guarded("read_file", lambda path="x": "text", read_only=True)()["content"] == "text"
 
 
 def test_app_session_ends_after_idle(fpmode, settings):
-    settings(fingerprint_app_session_minutes=60, fingerprint_idle_minutes=10)
+    settings(fingerprint_approval_window_minutes=60, fingerprint_idle_minutes=10)
     fpmode["who"]["c"] = "Phone app"
     read = guard.guarded("system_status", lambda: ["w"], read_only=True)
     _approve(fpmode["authn"], read()["approval_id"])
@@ -837,18 +842,19 @@ def test_app_session_ends_after_idle(fpmode, settings):
     assert read() == ["w"]  # resets the idle timer
     _age_window("Phone app", last_used=11 * 60)
     assert not fp.window_active("Phone app")
-    assert guard.guarded("phone_call", lambda: "called", read_only=False)()["status"] == "approval_required"
+    assert guard.guarded("hand_to_claude", lambda task="t": "x", read_only=False)()["status"] == "approval_required"
 
 
-def test_app_session_survives_phone_lock_but_locked_calls_refused(fpmode, settings, phone):
+def test_app_session_ended_by_phone_lock_and_locked_calls_refused(fpmode, settings, phone):
     fpmode["who"]["c"] = "Phone app"
     read = guard.guarded("system_status", lambda: ["w"], read_only=True)
     _approve(fpmode["authn"], read()["approval_id"])
     phone("locked")
+    assert not fp.window_active("Phone app")
     with pytest.raises(ToolError, match="locked"):
         read()
     phone("unlocked")
-    assert read() == ["w"]  # no second fingerprint after unlocking
+    assert read()["status"] == "approval_required"  # the lock ended the window: a new fingerprint
 
 
 def test_app_session_ended_by_lost_mode_and_lockdown(fpmode, settings):
@@ -921,3 +927,261 @@ def test_read_tier_config_can_gate_a_read(fpmode, settings, monkeypatch):
     monkeypatch.setattr(fp, "lock_state", lambda: "unlocked")
     calls, fn = _counter()
     assert guard.guarded("read_file", fn, read_only=True)("a.txt")["status"] == "approval_required" and calls == []
+
+
+# ---------------- close_window: instant when the window looks clean ----------------
+
+def _closer(calls):
+    def close_window(window: str = "", confirm: bool = False) -> str:
+        calls.append((window, confirm))
+        return "closed"
+    return close_window
+
+
+def test_clean_close_window_skips_fingerprint(fpmode, monkeypatch):
+    from rose.tools import apps
+    monkeypatch.setattr(apps, "close_is_clean", lambda w: w == "0x1")
+    calls = []
+    tool = guard.guarded("close_window", _closer(calls), read_only=False)
+    assert tool(window="0x1") == "closed" and calls == [("0x1", True)]
+    assert tool(window="0x1", confirm=True) == "closed"  # confirm=true on a clean window: still no approval
+    # unsaved (or unknown) window: normal confirm + fingerprint path
+    assert tool(window="0x2", confirm=True)["status"] == "approval_required"
+    assert len(calls) == 2
+
+
+def test_clean_close_window_still_blocked_when_lost_or_locked(fpmode, monkeypatch, phone):
+    from rose.tools import apps
+    monkeypatch.setattr(apps, "close_is_clean", lambda w: True)
+    calls = []
+    tool = guard.guarded("close_window", _closer(calls), read_only=False)
+    phone("locked")
+    with pytest.raises(ToolError):
+        tool(window="0x1")
+    phone("unlocked")
+    monkeypatch.setattr(fp, "lost_armed", lambda: True)
+    assert tool(window="0x1")["status"] == "approval_required"
+    assert calls == []
+
+
+# ---------------- Claude sessions: one fingerprint unlocks every tool for a set time ----------------
+
+def test_claude_session_one_fingerprint_covers_every_tool(fpmode, settings, monkeypatch):
+    settings(fingerprint_session_clients=["Claude*"], fingerprint_approval_window_minutes=35)
+    fpmode["who"]["c"] = "Claude (9f00aa11)"  # a fresh OAuth client id: the glob still matches
+    first = guard.guarded("system_status", lambda: "ok", read_only=True)()
+    assert first["status"] == "approval_required" and "35 minutes" in first["action"]
+    _approve(fpmode["authn"], first["approval_id"])
+    assert guard.guarded("system_status", lambda: "ok", read_only=True)() == "ok"
+    # fresh calls (confirm=true, code-running) are covered too: no second fingerprint
+    assert guard.guarded("hand_to_claude", lambda task="t": "handed", read_only=False)() == "handed"
+
+    def keys(keys: str = "Return", confirm: bool = False) -> str:
+        return "pressed"
+    assert guard.guarded("press_keys", keys, read_only=False)(confirm=True) == "pressed"
+    # no idle cutoff by default; when the window expires, the next call asks again
+    real = time.time
+    monkeypatch.setattr(fp.time, "time", lambda: real() + 34 * 60)
+    assert guard.guarded("system_status", lambda: "ok", read_only=True)() == "ok"
+    monkeypatch.setattr(fp.time, "time", lambda: real() + 36 * 60)
+    assert guard.guarded("system_status", lambda: "ok", read_only=True)()["status"] == "approval_required"
+
+
+def test_claude_session_is_per_caller_and_other_clients_keep_windows(fpmode, settings):
+    settings(fingerprint_session_clients=["Claude*"])
+    fpmode["who"]["c"] = "Claude (aaaa)"
+    _approve(fpmode["authn"], guard.guarded("system_status", lambda: "ok", read_only=True)()["approval_id"])
+    fpmode["who"]["c"] = "Claude (bbbb)"  # another Claude client needs its own fingerprint
+    assert guard.guarded("system_status", lambda: "ok", read_only=True)()["status"] == "approval_required"
+    fpmode["who"]["c"] = "Other bot"  # not a session client: plain window, fresh calls still ask
+    _approve(fpmode["authn"], guard.guarded("system_status", lambda: "ok", read_only=True)()["approval_id"])
+    assert guard.guarded("phone_call", lambda: "called", read_only=False)()["status"] == "approval_required"
+
+
+def test_claude_session_ends_on_lockdown_and_lost_mode_and_blocks_when_locked(fpmode, settings, phone, monkeypatch):
+    settings(fingerprint_session_clients=["Claude*"])
+    fpmode["who"]["c"] = "Claude (cccc)"
+    read = guard.guarded("system_status", lambda: "ok", read_only=True)
+    _approve(fpmode["authn"], read()["approval_id"])
+    assert read() == "ok"
+    phone("locked")  # a locked phone refuses calls and ends the session
+    with pytest.raises(ToolError):
+        read()
+    phone("unlocked")
+    parked = read()
+    assert parked["status"] == "approval_required"
+    _approve(fpmode["authn"], parked["approval_id"])
+    assert read() == "ok"
+    guard.set_lockdown(True, "test")
+    try:
+        with pytest.raises(ToolError):
+            guard.guarded("press_keys", lambda keys="a": "x", read_only=False)()
+    finally:
+        guard.set_lockdown(False)
+    assert read()["status"] == "approval_required"  # lockdown ended the session
+    _approve(fpmode["authn"], read()["approval_id"])
+    fp.set_lost(True)
+    try:
+        assert read()["status"] == "approval_required"
+        assert fp.status()["windows"] == {}
+    finally:
+        fp.set_lost(False)
+
+
+def test_claude_session_idle_cutoff_optional(fpmode, settings, monkeypatch):
+    settings(fingerprint_session_clients=["Claude*"], fingerprint_approval_window_minutes=35,
+             fingerprint_session_idle_minutes=5)
+    fpmode["who"]["c"] = "Claude (dddd)"
+    read = guard.guarded("system_status", lambda: "ok", read_only=True)
+    _approve(fpmode["authn"], read()["approval_id"])
+    real = time.time
+    monkeypatch.setattr(fp.time, "time", lambda: real() + 6 * 60)
+    assert read()["status"] == "approval_required"
+
+
+def test_claude_and_apps_share_the_approval_window_length(fpmode, settings):
+    settings(fingerprint_session_clients=["Claude*"], fingerprint_trusted_clients=["Phone app", "Claude (eeee)"])
+    assert fp.session_minutes("Claude (eeee)") == 30 and fp.session_idle_seconds("Claude (eeee)") == 0
+    assert fp.session_minutes("Phone app") == 30 and fp.session_idle_seconds("Phone app") > 0
+    settings(fingerprint_approval_window_minutes=120)  # (a different length: the config cache keys on size+mtime)
+    assert fp.session_minutes("Claude (eeee)") == 120 == fp.session_minutes("Phone app")
+    assert not fp.session_client("Other bot") and not fp.session_client("?")
+
+
+# ---------------- the 30-minute approval window, sensitive actions, Jarvis mode ----------------
+
+def _claude_session(fpmode, settings, who="Claude (win)", **cfg):
+    settings(fingerprint_session_clients=["Claude*"], **cfg)
+    fpmode["who"]["c"] = who
+    read = guard.guarded("system_status", lambda: "ok", read_only=True)
+    _approve(fpmode["authn"], read()["approval_id"])
+    return read
+
+
+def test_approval_window_defaults_to_30_minutes_then_expires(fpmode, settings, monkeypatch):
+    read = _claude_session(fpmode, settings)
+    change = guard.guarded("focus_window", lambda window="": "focused", read_only=False)
+    assert fp.approval_window_minutes() == 30
+    real = time.time
+    monkeypatch.setattr(fp.time, "time", lambda: real() + 29 * 60)
+    assert read() == "ok" and change() == "focused"  # routine tools: no second fingerprint
+    monkeypatch.setattr(fp.time, "time", lambda: real() + 31 * 60)
+    assert not fp.window_active("Claude (win)")
+    assert read()["status"] == "approval_required"
+    assert change()["status"] == "approval_required"
+
+
+def test_phone_app_window_is_30_minutes_too(fpmode, settings, monkeypatch):
+    fpmode["who"]["c"] = "Phone app"
+    read = guard.guarded("system_status", lambda: ["w"], read_only=True)
+    first = read()
+    assert "30 minutes" in first["action"]
+    _approve(fpmode["authn"], first["approval_id"])
+    _age_window("Phone app", until=31 * 60, change_until=31 * 60)
+    assert read()["status"] == "approval_required"
+
+
+def test_phone_lock_ends_the_window_early(fpmode, settings, phone):
+    read = _claude_session(fpmode, settings)
+    assert read() == "ok"
+    phone("locked")
+    assert not fp.window_active("Claude (win)") and fp.status()["windows"] == {}
+    with pytest.raises(ToolError, match="locked"):  # still refused while locked
+        read()
+    phone("unlocked")
+    assert read()["status"] == "approval_required"
+
+
+def test_lock_seen_after_unknown_still_ends_the_window(fpmode, settings, phone):
+    read = _claude_session(fpmode, settings)
+    phone("unknown")  # ADB flaky: the session survives (2026-12-12 fix)
+    assert fp.window_active("Claude (win)")
+    phone("locked")  # then the phone is seen locked: the session ends
+    assert not fp.window_active("Claude (win)")
+    phone("unlocked")
+    assert read()["status"] == "approval_required"
+
+
+SENSITIVE_CALLS = [
+    ("phone_message", lambda who="", message="", app="whatsapp": "sent", {"who": "Mum", "message": "hi"}),
+    ("phone_call", lambda who="": "calling", {"who": "Mum"}),
+    ("forge_send", lambda draft_id="": "sent", {"draft_id": "d1"}),
+    ("trash_file", lambda path="": "trashed", {"path": "/tmp/x"}),
+    ("memory_forget", lambda memory_id=0: "forgot", {"memory_id": 3}),
+    ("schedule_remove", lambda schedule_id="": "removed", {"schedule_id": "s1"}),
+    ("phone_open_app", lambda app="": "opened", {"app": "Google Pay"}),
+    ("open_url", lambda url="": "opened", {"url": "https://www.paypal.com/signin"}),
+    ("phone_click_text", lambda target="", pick=0: "clicked", {"target": "Pay now"}),
+    ("browser_click", lambda text="", tab="": "clicked", {"text": "Place order"}),
+]
+
+
+@pytest.mark.parametrize("name,fn,kwargs", SENSITIVE_CALLS, ids=[c[0] for c in SENSITIVE_CALLS])
+def test_sensitive_action_reprompts_inside_the_window(fpmode, settings, name, fn, kwargs):
+    _claude_session(fpmode, settings)
+    tool = guard.guarded(name, fn, read_only=False)
+    parked = tool(**kwargs)
+    assert parked["status"] == "approval_required" and "sensitive" in parked["action"]
+    assert fp.window_active("Claude (win)")  # the window stays open for routine tools
+    assert _approve(fpmode["authn"], parked["approval_id"])["status"] == "done"
+    assert tool(**kwargs)["status"] == "approval_required"  # the next one asks again: never covered
+
+
+def test_routine_lookalikes_are_not_sensitive(fpmode, settings):
+    _claude_session(fpmode, settings)
+    assert guard.guarded("phone_open_app", lambda app="": "opened", read_only=False)(app="Spotify") == "opened"
+    assert guard.guarded("phone_click_text", lambda target="", pick=0: "ok", read_only=False)(target="Settings") == "ok"
+    assert guard.guarded("open_url", lambda url="": "ok", read_only=False)(url="https://example.com") == "ok"
+
+
+def test_sensitive_list_extends_from_config(fpmode, settings):
+    read = _claude_session(fpmode, settings, fingerprint_sensitive_tools=["focus_window"])
+    assert read() == "ok"
+    parked = guard.guarded("focus_window", lambda window="": "focused", read_only=False)()
+    assert parked["status"] == "approval_required" and "sensitive" in parked["action"]
+
+
+def test_sensitive_action_refused_while_locked(fpmode, settings, phone):
+    phone("locked")
+    with pytest.raises(ToolError, match="locked"):
+        guard.guarded("phone_message", lambda who="", message="": "sent", read_only=False)(who="a", message="b")
+
+
+def test_sensitive_beats_trusted_app_free_rules(fpmode, settings):
+    settings(fingerprint_trusted_changes_need_window=False)
+    fpmode["who"]["c"] = "Phone app"
+    assert guard.guarded("focus_window", lambda: "focused", read_only=False)() == "focused"  # free routine change
+    assert guard.guarded("trash_file", lambda path="": "x", read_only=False)(path="/tmp/y")["status"] == "approval_required"
+
+
+def test_jarvis_mode_skips_prompts_for_routine_tools_only(fpmode, settings, phone, monkeypatch):
+    monkeypatch.setattr(fp, "_jarvis_session", lambda: True)
+    read = guard.guarded("read_file", lambda path="x": "text", read_only=True)
+    change = guard.guarded("focus_window", lambda window="": "focused", read_only=False)
+    assert read()["content"] == "text" and change() == "focused"  # no window, no fingerprint
+    assert not fp.window_active("Claude (test)")
+    msg = guard.guarded("phone_message", lambda who="", message="": "sent", read_only=False)
+    assert msg(who="a", message="b")["status"] == "approval_required"  # sensitive: still a fresh fingerprint
+    assert guard.guarded("hand_to_claude", lambda task="t": "x", read_only=False)()["status"] == "approval_required"
+    phone("locked")
+    with pytest.raises(ToolError, match="locked"):  # a locked phone still refuses everything
+        change()
+    phone("unlocked")
+    monkeypatch.setattr(fp, "_jarvis_session", lambda: False)
+    assert change()["status"] == "approval_required"  # Jarvis off: back to the normal rules
+
+
+def test_jarvis_mode_rule_can_be_turned_off(fpmode, settings, monkeypatch):
+    settings(fingerprint_jarvis_routine_free=False)
+    monkeypatch.setattr(fp, "_jarvis_session", lambda: True)
+    assert guard.guarded("focus_window", lambda window="": "x", read_only=False)()["status"] == "approval_required"
+
+
+def test_window_state_for_dashboard(fpmode, settings, phone):
+    assert fp.window_state()["active"] is False
+    _claude_session(fpmode, settings)
+    st = fp.window_state()
+    assert st["active"] and st["caller"] == "Claude (win)" and st["session"]
+    assert 29 * 60 < st["left_s"] <= 30 * 60 and st["minutes"] == 30
+    phone("locked")
+    assert fp.window_state()["active"] is False

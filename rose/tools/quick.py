@@ -233,6 +233,20 @@ def set_quick_setting(setting: Setting, value: str, confirm: bool = False, undo_
     raise ToolError(f"Unknown setting {setting}.")
 
 
+def nudge(setting: Literal["volume", "brightness"], delta: int) -> str:
+    """Raise or lower volume/brightness by `delta` percentage points (used by the local fast path)."""
+    if setting == "volume":
+        m = re.search(r"([\d.]+)", _out(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]) or "")
+        if not m:
+            raise ToolError("Couldn't read the current volume.")
+        now = round(float(m.group(1)) * 100)
+    else:
+        now = _brightness()
+        if now is None:
+            raise ToolError("Couldn't read the current brightness.")
+    return set_quick_setting(setting, str(now + int(delta)))
+
+
 def lock_screen() -> str:
     """Lock the screen."""
     run(["gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver", "--object-path", "/org/gnome/ScreenSaver",

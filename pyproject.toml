@@ -9,6 +9,7 @@ dependencies = [
     "customtkinter>=6.0.0",
     "httpx>=0.28.1",
     "mcp[cli]>=2.3.0",
+    "mss>=10.0",  # fast X11 capture (XShm) for Jarvis mode; Pillow grab is the fallback
     "pillow>=13.0.0",
     "psutil>=7.2.2",
     "python-xlib>=0.33",

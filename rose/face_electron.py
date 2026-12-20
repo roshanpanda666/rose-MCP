@@ -83,15 +83,101 @@ class Host:
     # which transcribes and answers in one request (no separate Whisper round trip, upload done when they stop)
     def _voice_begin(self, source: str) -> int:
         self.voice_id += 1
+        self._fast_begin(self.voice_id)
         self.send("voice_begin", id=self.voice_id, source=source)
         return self.voice_id
 
     def _voice_chunk(self, vid: int, pcm: bytes) -> None:
         if pcm:
+            self._fast_chunk(vid, pcm)
             self.send("voice_pcm", id=vid, pcm=base64.b64encode(pcm).decode())
 
     def _voice_end(self, vid: int, cancelled: bool = False, error: str = "") -> None:
+        if not cancelled and not error and self._fast_end(vid):
+            return  # done locally (rose/fastpath.py): the model turn is cancelled
         self.send("voice_end", id=vid, cancelled=cancelled, error=error)
+
+    # ---- local fast path: simple known commands skip the model (config fast_commands; rose/fastpath.py).
+    # Vosk transcribes the same audio here as it streams (offline, in memory only); partial hypotheses let a
+    # "click X" target be found and ringed while the user is still talking.
+    def _fast_on(self) -> bool:
+        mode = str(load_config().get("fast_commands", "jarvis") or "off").lower()
+        if mode == "off":
+            return False
+        try:
+            from rose import wake
+            if not wake.available():
+                return False
+            if mode == "jarvis":
+                from rose import jarvis
+                return jarvis.session_active()
+        except Exception:
+            return False
+        return True
+
+    def _fast_begin(self, vid: int) -> None:
+        self.fast = None
+        if not self._fast_on():
+            return
+        try:
+            from vosk import KaldiRecognizer, Model, SetLogLevel
+
+            from rose import fastpath, wake
+            if getattr(self, "_vosk_model", None) is None:
+                SetLogLevel(-1)
+                self._vosk_model = Model(str(wake.MODEL))
+            self.fast = {"vid": vid, "rec": KaldiRecognizer(self._vosk_model, wake.RATE),
+                         "inc": fastpath.Incremental(), "partial": "", "busy": False}
+        except Exception as e:
+            comp._log(f"fast path off for this turn: {type(e).__name__}")
+
+    def _fast_chunk(self, vid: int, pcm: bytes) -> None:
+        f = getattr(self, "fast", None)
+        if not f or f["vid"] != vid:
+            return
+        try:
+            if f["rec"].AcceptWaveform(pcm):
+                text = json.loads(f["rec"].Result()).get("text", "")
+            else:
+                text = json.loads(f["rec"].PartialResult()).get("partial", "")
+        except Exception:
+            return
+        if text and text != f["partial"] and not f["busy"]:
+            f["partial"], f["busy"] = text, True
+
+            def early():
+                try:
+                    from rose import wake
+                    f["inc"].partial(wake.strip_wake(text))
+                except Exception:
+                    pass
+                finally:
+                    f["busy"] = False
+            threading.Thread(target=early, daemon=True).start()
+
+    def _fast_end(self, vid: int) -> bool:
+        f, self.fast = getattr(self, "fast", None), None
+        if not f or f["vid"] != vid:
+            return False
+        try:
+            from rose import fastpath, wake
+            text = wake.strip_wake(json.loads(f["rec"].FinalResult()).get("text", "") or f["partial"])
+            intent = f["inc"].final(text)
+        except Exception:
+            return False
+        if intent is None:
+            return False
+        self.send("voice_end", id=vid, cancelled=True, error="")
+
+        def go():
+            try:
+                msg, ok = fastpath.run(intent), True
+            except Exception as e:
+                msg, ok = str(e) or type(e).__name__, False
+            comp._log(f"fast path: {intent['kind']} ({'ok' if ok else 'failed'})")
+            self.send("notice", text=f"⚡ {msg[:160]}", ok=ok)
+        threading.Thread(target=go, daemon=True).start()
+        return True
 
     def send(self, ev: str, **kw) -> None:
         p = self.proc

@@ -14,6 +14,9 @@ from rose.tools import screenshot, ui
 
 
 def test_screen_frame_raises_small_soft_requests_to_the_floor(monkeypatch):
+    from rose import output
+
+    monkeypatch.setattr(output, "full_images", lambda client=None: True)  # the phone app
     monkeypatch.setattr(screenshot, "_grab_x11", lambda: Image.new("RGB", (1920, 1080), "white"))
     meta, img = screenshot.screen_frame(monitor=-1, max_side=1084, quality=60)
     meta = json.loads(meta)
@@ -22,8 +25,9 @@ def test_screen_frame_raises_small_soft_requests_to_the_floor(monkeypatch):
 
 
 def test_screen_frame_floor_is_configurable(monkeypatch):
-    from rose import config
+    from rose import config, output
 
+    monkeypatch.setattr(output, "full_images", lambda client=None: True)  # the phone app
     monkeypatch.setattr(screenshot, "_grab_x11", lambda: Image.new("RGB", (1920, 1080), "white"))
     monkeypatch.setattr(config, "load_config", lambda: {"live_view_min_side": 960, "live_view_min_quality": 50})
     meta = json.loads(screenshot.screen_frame(monitor=-1, max_side=320)[0])

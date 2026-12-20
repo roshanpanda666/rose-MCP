@@ -11,7 +11,15 @@ body {
 :root.compact { --gap: 9px; --pad: 11px; --r: 9px; font-size: 13px; }
 :root.compact body { font-size: 13px; }
 
-#app { display: grid; grid-template-columns: var(--side-w) 1fr; grid-template-rows: minmax(0, 1fr); height: 100vh; }
+#app { display: grid; grid-template-columns: var(--side-w) 1fr; grid-template-rows: minmax(0, 1fr); height: 100vh;
+  transition: grid-template-columns .22s ease; }
+/* collapsed tab bar: sidebar slides away to the left, main view takes the full window */
+:root.side-collapsed #app { grid-template-columns: 0px 1fr; }
+:root.side-collapsed #side { visibility: hidden; padding-left: 0; padding-right: 0; border-right: 0; overflow: hidden; }
+#side { transition: padding .22s ease, visibility 0s linear .22s; }
+:root:not(.side-collapsed) #side { transition: padding .22s ease, visibility 0s; }
+#sideToggle .chev { transition: transform .22s ease; transform-origin: 14.5px 12px; }
+:root.side-collapsed #sideToggle .chev { transform: scaleX(-1); }
 
 /* ---------- sidebar ---------- */
 #side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 14px 10px;
@@ -304,3 +312,10 @@ input.hue.auto { opacity: .35; }
 .mind-ev-t { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
 .mind-ev-q { color: var(--muted); font-style: italic; margin-top: 2px; }
 @media (max-width: 1000px) { .mind-body { grid-template-columns: 1fr; height: auto; } .mind-stage { height: 460px; } .mind-side { max-height: 320px; } }
+
+/* ---------- Jarvis mode card ---------- */
+.jarvis-card .jarvis-btns { margin-top: 10px; }
+.jarvis-card .jarvis-hk { margin-top: 12px; }
+.jarvis-card .jarvis-hk input { flex: 1; min-width: 0; font-family: var(--mono, monospace); }
+.jarvis-card #jarvisHotkeyNote { margin-top: 6px; min-height: 1em; }
+.jarvis-card #jarvisHotkeyNote.warn { color: var(--warn); }
