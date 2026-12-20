@@ -124,7 +124,7 @@ def relocate_ocr(img: PILImage, cand: dict, target: list[str], box: tuple[int, i
     x1, y1 = min(img.width, x + box[0]), min(img.height, y + box[1])
     crop = img.crop((x0, y0, x1, y1))
     gray, scale, _ = jarvis._ocr_input(crop)
-    boxes = jarvis.recognize(gray, scale, (x0, y0))
+    boxes = jarvis.recognize(gray, scale, (x0, y0), prescaled=scale)
     best, best_sc = None, 0.0
     for c in jarvis.word_candidates(boxes, target):
         sc = _score(target, _norm(c["text"]))

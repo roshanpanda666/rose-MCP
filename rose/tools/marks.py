@@ -96,7 +96,7 @@ def _ocr_marks(img: PILImage, off: tuple[int, int], win_title: str) -> list[dict
         with _lock:
             boxes = _ocr_cache.get(digest)
         if boxes is None:
-            boxes = jarvis.recognize(gray, scale, off)
+            boxes = jarvis.recognize(gray, scale, off, prescaled=scale)
             with _lock:
                 if len(_ocr_cache) > 4:
                     _ocr_cache.clear()

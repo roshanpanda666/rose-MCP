@@ -17,6 +17,13 @@ dependencies = [
     "vosk>=0.3.45",  # offline "Hey Rose" wake word (rose face)
 ]
 
+[project.optional-dependencies]
+# Speed upgrades (BENCHMARKS.md). Each one is optional: without it ROSE uses the old engine.
+speed = [
+    "rapidocr>=3.10",  # OCR: PP-OCRv6 tiny on ONNX Runtime (tesseract stays the fallback)
+    "onnxruntime>=1.32",
+]
+
 [project.scripts]
 rose = "rose.cli:main"
 

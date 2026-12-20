@@ -171,6 +171,7 @@ DEFAULT_CONFIG = {
     "snap_count": 1,
     "fast_commands": "jarvis",
     "electron_accessibility": True,
+    "ocr_engine": "auto",
 }
 
 _COMMENTS = {
@@ -319,6 +320,8 @@ _COMMENTS = {
                  '# notes-pull = ["git", "-C", "~/notes", "pull"]\n# disk = ["df", "-h", "/"]'),
     "electron_accessibility": ("open_app/open_project start Chromium/Electron apps (VS Code, Brave, Slack...) with "
                                "--force-renderer-accessibility + ACCESSIBILITY_ENABLED=1 so ui_* can see them"),
+    "ocr_engine": ('"auto" = RapidOCR when installed with its models (`rose models fetch ocr`), else tesseract; '
+                   '"rapidocr" (same, explicit) or "tesseract" (always the old engine)'),
 }
 
 

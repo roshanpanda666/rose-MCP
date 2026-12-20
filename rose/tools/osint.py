@@ -275,10 +275,13 @@ def _ocr_text(path: Path, max_chars: int = 600) -> str:
         with PILImage.open(path) as im:
             im = im.convert("L")
             im.thumbnail((2400, 2400))
+            from rose import ocr
+            tsv = ocr.tsv(im)  # RapidOCR; None = tesseract
             buf = BytesIO()
             im.save(buf, format="PNG")
-        tsv = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "11", "tsv"], input=buf.getvalue(),
-                             capture_output=True, timeout=40).stdout.decode(errors="replace")
+        if tsv is None:
+            tsv = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "11", "tsv"], input=buf.getvalue(),
+                                 capture_output=True, timeout=40).stdout.decode(errors="replace")
     except (OSError, subprocess.SubprocessError):
         return ""
     lines: dict[tuple, list[str]] = {}

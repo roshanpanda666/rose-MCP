@@ -243,10 +243,17 @@ def _tesseract(png: bytes, psm: str, procs: list) -> str:
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="rose-ocr")
 
 
-def recognize(gray: PILImage, scale: float, offset: tuple[int, int], procs: list | None = None) -> list[dict]:
+def recognize(gray: PILImage, scale: float, offset: tuple[int, int], procs: list | None = None,
+              prescaled: float = 1.0) -> list[dict]:
     """psm 11 and psm 3 on the very same image, in parallel, merged. Persistent libtesseract workers when the
-    library loads (no process start, no model reload); the tesseract CLI otherwise."""
-    from rose import ocr_worker
+    library loads (no process start, no model reload); the tesseract CLI otherwise. RapidOCR (rose/ocr.py)
+    first when available: one pass reads both sparse labels and paragraphs. prescaled: `gray` is a plain 2x
+    enlargement made for tesseract (not the remote-desktop enhancement), which RapidOCR can skip."""
+    from rose import ocr, ocr_worker
+
+    rapid = ocr.tsv(gray, prescaled)
+    if rapid is not None:
+        return read_boxes(rapid, scale, offset)
 
     if ocr_worker.available():
         def one(psm: int) -> str:
@@ -1173,8 +1180,8 @@ def _start_local(source: str, monitor: int | None = None) -> dict:
         raise ToolError("Jarvis mode needs an X11 session.")
     import shutil
 
-    from rose import ocr_worker
-    if not (ocr_worker.available() or shutil.which("tesseract")):
+    from rose import ocr, ocr_worker
+    if not (ocr.available() or ocr_worker.available() or shutil.which("tesseract")):
         raise ToolError("Jarvis mode needs tesseract: sudo apt install tesseract-ocr")
     reason = pause_reason()
     if reason:

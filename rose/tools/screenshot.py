@@ -292,12 +292,16 @@ def is_remote_viewer(win: dict | None) -> bool:
 
 
 def _tess_lines(img: PILImage, psm: str) -> tuple[list[str], float]:
-    """(text lines, mean word confidence) from tesseract's TSV output."""
-    buf = BytesIO()
-    img.save(buf, format="PNG", compress_level=1)
-    tsv = subprocess.run(["tesseract", "stdin", "stdout", "--psm", psm, "--dpi", "300", "-l", "eng",
-                          "-c", "preserve_interword_spaces=1", "tsv"], input=buf.getvalue(),
-                         capture_output=True, timeout=60).stdout.decode(errors="replace")
+    """(text lines, mean word confidence) from the OCR engine's TSV (RapidOCR, else tesseract with `psm`)."""
+    from rose import ocr
+
+    tsv = ocr.tsv(img)
+    if tsv is None:
+        buf = BytesIO()
+        img.save(buf, format="PNG", compress_level=1)
+        tsv = subprocess.run(["tesseract", "stdin", "stdout", "--psm", psm, "--dpi", "300", "-l", "eng",
+                              "-c", "preserve_interword_spaces=1", "tsv"], input=buf.getvalue(),
+                             capture_output=True, timeout=60).stdout.decode(errors="replace")
     lines: dict[tuple, list[str]] = {}
     confs = []
     for row in tsv.splitlines()[1:]:
@@ -387,15 +391,19 @@ def _ocr_uncached(img: PILImage, max_chars: int, remote: bool = False) -> str:
         if len(text) > max_chars:
             text = text[:max_chars] + "\n…(more text on screen)"
         return "Visible text (enhanced OCR for a remote desktop, may contain errors):\n" + (text or "(none detected)")
+    from rose import ocr as engine
+
     gray = img.convert("L")
-    if gray.width < 900:  # small crop: enlarge so letters reach a size tesseract reads reliably
-        from PIL import Image
-        gray = gray.resize((gray.width * 2, gray.height * 2), Image.LANCZOS)
-    buf = BytesIO()
-    gray.save(buf, format="PNG", compress_level=1)
-    ocr = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "3", "-l", "eng"], input=buf.getvalue(),
-                         capture_output=True, timeout=30).stdout.decode(errors="replace")
-    text = clean_ocr(ocr)
+    raw = engine.text(gray)  # RapidOCR reads small text without enlarging; None = not available
+    if raw is None:
+        if gray.width < 900:  # small crop: enlarge so letters reach a size tesseract reads reliably
+            from PIL import Image
+            gray = gray.resize((gray.width * 2, gray.height * 2), Image.LANCZOS)
+        buf = BytesIO()
+        gray.save(buf, format="PNG", compress_level=1)
+        raw = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "3", "-l", "eng"], input=buf.getvalue(),
+                             capture_output=True, timeout=30).stdout.decode(errors="replace")
+    text = clean_ocr(raw)
     if len(text) > max_chars:
         text = text[:max_chars] + "\n…(more text on screen)"
     return "Visible text (OCR, may contain errors):\n" + (text or "(none detected)")
@@ -416,7 +424,8 @@ def screen_text(source: str | PILImage, monitor: int | None = None, max_chars: i
         line = _window_line(wins, ox, w)
         if line:
             lines.append(line)
-    if shutil.which("tesseract"):
+    from rose import ocr as engine
+    if shutil.which("tesseract") or engine.available():
         try:
             img = _open(source)
             if w is not None:
@@ -627,9 +636,11 @@ def screen_ocr(area: Literal["active_window", "monitor", "desktop", "window"] = 
                quality: Literal["auto", "fast", "remote"] = "auto") -> str:
     """Text of the active window (window=<id/title> for another; desktop only if needed): tree first, else OCR.
     quality='remote' for remote desktops/blurry text. copy=true: to clipboard."""
+    from rose import ocr
     from rose.common import require
 
-    require("tesseract", "sudo apt install tesseract-ocr")
+    if not ocr.available():
+        require("tesseract", "sudo apt install tesseract-ocr")
     wins = _windows_or_none()
     if area == "window" or window:
         q = window.strip().lower()

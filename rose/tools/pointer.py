@@ -65,7 +65,7 @@ _TSV_CACHE_S = 30.0
 _tsv_cache: dict[str, tuple[float, str]] = {}
 
 
-def _tsv_cached(gray, procs: list | None) -> str:
+def _tsv_cached(gray, procs: list | None, prescaled: float = 1.0) -> str:
     """Sparse-OCR TSV of `gray`, reused while the very same pixels come back (find then click, or a retry):
     a ~5 ms digest instead of a 1-3 s tesseract run."""
     import hashlib
@@ -76,6 +76,14 @@ def _tsv_cached(gray, procs: list | None) -> str:
     hit = _tsv_cache.get(key)
     if hit and now - hit[0] < _TSV_CACHE_S:
         return hit[1]
+    from rose import ocr
+    tsv = ocr.tsv(gray, prescaled)  # RapidOCR (rose/ocr.py); None = tesseract below
+    if tsv is not None:
+        if tsv.count("\n") > 2:
+            if len(_tsv_cache) >= 6:
+                _tsv_cache.clear()
+            _tsv_cache[key] = (now, tsv)
+        return tsv
     buf = BytesIO()
     gray.save(buf, format="PNG", compress_level=1)
     proc = subprocess.Popen(["tesseract", "stdin", "stdout", "--psm", "11", "-l", "eng", "tsv"], env=_OCR_ENV,
@@ -109,7 +117,7 @@ def _ocr_rows(area: str, procs: list | None = None) -> tuple[list[list[dict]], i
     gray = img.convert("L")
     if scale > 1:
         gray = gray.resize((gray.width * scale, gray.height * scale))
-    tsv = _tsv_cached(gray, procs)
+    tsv = _tsv_cached(gray, procs, scale)
     words = []
     for row in tsv.splitlines()[1:]:
         f = row.split("\t")
