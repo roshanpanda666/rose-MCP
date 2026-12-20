@@ -70,6 +70,19 @@ def macro(group: str, args: str, about: str, confirm: str = ""):
     return deco
 
 
+def list_macros(registry: dict[str, Macro], query: str = "") -> dict:
+    """Compact: {group: "name name ..."} (~10x smaller than full details). With query: details of the macros whose
+    name, group or description contains it."""
+    q = query.strip().lower()
+    if q:
+        return {k: {"args": m.args, "does": m.about, **({"confirm": m.confirm} if m.confirm else {})}
+                for k, m in registry.items() if q in k or q in m.group or q in m.about.lower()}
+    groups: dict[str, list[str]] = {}
+    for k, m in registry.items():
+        groups.setdefault(m.group, []).append(k + ("*" if m.confirm else ""))
+    return {"*": "needs confirm=true", "query": "macro='list', query=<word> for args", **{g: " ".join(v) for g, v in groups.items()}}
+
+
 # ---------------- helpers ----------------
 
 def _aliases() -> dict[str, str]:
@@ -1118,19 +1131,19 @@ def m_phone_link(**_):
 
 # ---------------- tools ----------------
 
-def phone_macro_list() -> list[dict]:
-    """Every phone macro: name, group, the phone_macro arguments it reads, and whether it needs confirm=true."""
-    return [{"macro": k, "group": m.group, "args": m.args, "does": m.about,
-             **({"confirm": m.confirm} if m.confirm else {})} for k, m in MACROS.items()]
+def phone_macro_list(query: str = "") -> dict:
+    """Phone macro names by group (compact). query: full details (args, confirm) of matching macros only."""
+    return list_macros(MACROS, query)
 
 
 def phone_macro(macro: str, who: str = "", text: str = "", query: str = "", app: str = "", mode: str = "",
                 value: str = "", time: str = "", confirm: bool = False) -> object:  # noqa: A002
     """Whole phone task in ONE call: message(who,text)=voice note, text, call, youtube_play(query), navigate,
-    google_reviews, clear_recents... macro='list' shows all. Send/call/delete/share/camera need confirm=true."""
+    google_reviews, clear_recents, set_alarm(time)... Guess names; don't list. Send/call/delete/camera need
+    confirm=true."""
     name = macro.strip().lower().replace("-", "_").replace(" ", "_")
     if name in ("list", "help", ""):
-        return phone_macro_list()
+        return phone_macro_list(query)
     m = MACROS.get(name)
     if not m:
         import difflib

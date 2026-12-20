@@ -32,13 +32,13 @@ def ph(monkeypatch):
 
 
 def test_list_covers_every_macro():
-    names = {m["macro"] for m in M.phone_macro_list()}
+    listed = M.phone_macro_list()
+    names = set(" ".join(v for k, v in listed.items() if k not in ("*", "query")).replace("*", "").split())
     for want in ("delete_contact", "message", "text", "youtube_play", "navigate", "google_reviews", "call",
                  "clear_recents", "take_photo", "share_photo", "calendar_add", "weather", "morning_brief"):
         assert want in names
-    assert M.phone_macro("list") == M.phone_macro_list()
-    assert {m["macro"] for m in L.laptop_macro_list()} >= {"open_project", "to_monitor", "youtube_play",
-                                                           "speaker", "kill", "git_status", "work_mode"}
+    assert M.phone_macro("list") == listed and len(str(listed)) < 3000  # compact: names only
+    assert set(L.laptop_macro("list", query="claude")) >= {"claude_ask", "claude_followup"}
 
 
 def test_unknown_macro_suggests():
@@ -244,3 +244,16 @@ def test_new_sensitive_macros_need_confirm():
     for name in ("trash", "empty_trash", "kill_port", "restart", "shutdown", "run_task", "airplane"):
         with pytest.raises(ToolError, match="confirm=true"):
             L.laptop_macro(name, target="x", value="1", text="x")
+
+
+def test_claude_macros(monkeypatch):
+    from rose.tools import handoff
+    got = []
+    monkeypatch.setattr(handoff, "hand_to_claude", lambda task, project="", confirm=False, continue_session=False:
+                        got.append((task, project, confirm, continue_session)) or "ok")
+    with pytest.raises(ToolError, match="confirm=true"):
+        L.laptop_macro("claude_followup", text="also fix lint")
+    L.laptop_macro("claude_ask", text="add a README", project="rose-MCP", confirm=True)
+    L.laptop_macro("claude_followup", text="also fix lint", confirm=True)
+    assert got == [("add a README", "rose-MCP", True, False), ("also fix lint", "", True, True)]
+    assert sensitive.reason("laptop_macro", {"macro": "claude_followup"}) == sensitive.SEND

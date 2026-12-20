@@ -175,6 +175,10 @@ def hand_to_claude(task: str, project: str = "", confirm: bool = False, continue
         raise ToolError("VS Code ('code') isn't installed.")
     folder = _resolve_folder(project)
 
+    if continue_session:
+        done = _followup_a11y(folder, task)
+        if done:
+            return done
     uri, note = URI + quote(task, safe=""), ""
     if continue_session:
         sid = latest_session(folder)
@@ -187,9 +191,13 @@ def hand_to_claude(task: str, project: str = "", confirm: bool = False, continue
     win_id = _window_for(folder).get("id", "")
     before, started = _active_title(), time.time()
     launch_detached([exe, "--open-url", uri], name="code-open-url")
-    # the new Claude tab becomes the active editor: the window title changes, same folder
-    after = _wait(lambda: (t := _active_title()) != before and _folder_of(t) == folder.name and t, 10)
-    if not after:
+    # A new Claude tab becomes the active editor, so the window title changes. A follow-up often lands in the
+    # session's tab that is already in front, so the title stays the same (2026-12: 30 of 35 follow-ups stopped
+    # here unsent). Either way Enter is pressed only after OCR finds the task text in the prompt box
+    # (_press_enter_until_submitted), so a same-title tab is safe to try.
+    after = _wait(lambda: (t := _active_title()) != before and _folder_of(t) == folder.name and t, 10 if not
+                  continue_session else 3)
+    if not after and not (continue_session and _folder_of(_active_title()) == folder.name):
         return (f"Opened a Claude Code tab in VS Code ({folder.name}) with the task typed in, but couldn't confirm "
                 "the tab is in front, so I did NOT press Enter. Check VS Code and press Enter there." + note)
     sent = _press_enter_until_submitted(folder, task, started, win_id=win_id)
@@ -203,6 +211,40 @@ def hand_to_claude(task: str, project: str = "", confirm: bool = False, continue
             "(use live screen from the phone).")
 
 
+def _followup_a11y(folder: Path, task: str) -> str:
+    """Follow-up into the Claude Code session open in that project's VS Code window, through the accessibility
+    tree: fill its 'Message input' (read back), press its 'Send message' button, confirm with the submit hook.
+    The vscode:// link can't do this: when the session's tab is already open the extension doesn't fill the
+    prompt, so Enter had nothing to send (2026-12: 1 of 35 follow-ups went through). '' = couldn't use this way
+    (no Claude panel in the tree): the caller falls back to the link. Typed but not sent: says so, no fallback
+    (that would type it twice)."""
+    from rose.tools import ui
+    try:
+        win = _window_for(folder)
+    except ToolError:
+        return ""
+    title = win.get("title") or folder.name
+    since = time.time()
+    try:
+        filled = ui.ui_fill(title, "Message input", task)
+    except ToolError:
+        return ""
+    if "Read-back OK" not in filled:
+        return ""
+    try:
+        ui.ui_click(title, "Send message")
+    except ToolError as e:
+        return (f"Typed the follow-up into Claude Code in VS Code ({folder.name}) but couldn't press Send ({e}). "
+                "It's NOT sent: press Enter there.")
+    ok = _wait(lambda: _prompt_submitted(folder, task, since) is not False, 6, 0.3)
+    if ok and _prompt_submitted(folder, task, since) is None:
+        return f"Sent the follow-up to Claude Code in VS Code ({folder.name}) (Send pressed; hooks off, so not confirmed)."
+    if not ok:
+        return (f"Typed the follow-up into Claude Code in VS Code ({folder.name}) and pressed Send, but Claude didn't "
+                "confirm it. Check VS Code before sending again.")
+    return f"Sent the follow-up to the current Claude Code session in VS Code ({folder.name})."
+
+
 def _prompt_submitted(folder: Path, task: str, since: float) -> bool | None:
     """True once ROSE's Claude Code UserPromptSubmit hook logged this task for that folder after `since`.
     None when the hooks aren't installed (no events file), so we can't tell."""
@@ -214,7 +256,7 @@ def _prompt_submitted(folder: Path, task: str, since: float) -> bool | None:
             lines = f.read().decode("utf-8", "replace").splitlines()
     except OSError:
         return None
-    root, head = str(folder), " ".join(task.split())[:40]
+    root, head = str(folder), _key(task)[:30]
     for line in reversed(lines):
         try:
             e = json.loads(line)
@@ -223,9 +265,15 @@ def _prompt_submitted(folder: Path, task: str, since: float) -> bool | None:
         if e.get("ts", 0) < since:
             break
         if e.get("event") == "UserPromptSubmit" and (e.get("cwd") or "").startswith(root) \
-                and " ".join(str(e.get("message") or e.get("summary") or "").split()).startswith(head):
+                and any(_key(str(e.get(k) or "")).startswith(head) for k in ("message", "summary")):
             return True
     return False
+
+
+def _key(text: str) -> str:
+    """Letters and digits only, lowercased: quotes, dashes, spacing and newlines may differ between the task ROSE
+    sent and the prompt the hook logged (2026-12: 18 sends were pressed but never confirmed)."""
+    return re.sub(r"[^0-9a-z]", "", text.lower())
 
 
 
@@ -296,7 +344,7 @@ def _press_enter_until_submitted(folder: Path, task: str, since: float, tries: i
         if _prompt_submitted(folder, task, since) is None:  # no hooks: can't confirm; a few spaced presses
             if i >= 2:
                 return True
-    return False
+    return bool(_wait(lambda: _prompt_submitted(folder, task, since), 3, 0.3))  # a slow hook still counts
 
 
 # ---------------- background jobs ----------------

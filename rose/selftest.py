@@ -516,9 +516,7 @@ _MANUAL = {
     "a11y_doctor": "reads the live accessibility tree; unit-tested in tests/test_speed_a11y.py",
     "phone_voice_note": "sends a real WhatsApp voice note; unit-tested in tests/test_phone_actions.py",
     "phone_macro": "runs whole phone tasks (sends, calls, taps); unit-tested in tests/test_macros.py",
-    "phone_macro_list": "static list; unit-tested in tests/test_macros.py",
     "laptop_macro": "runs whole laptop tasks; unit-tested in tests/test_macros.py",
-    "laptop_macro_list": "static list; unit-tested in tests/test_macros.py",
 }
 PLAN: dict[str, str] = {
     **{t: "default" for t in _DEFAULT.split()}, **{t: "full (rose selftest --full)" for t in _FULL.split()},

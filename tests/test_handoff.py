@@ -31,6 +31,7 @@ def vs(monkeypatch):
     monkeypatch.setattr(handoff, "_focus_claude_input", lambda t: keys.append("focus-input") or True)
     monkeypatch.setattr(handoff, "_active_id", lambda: "0x1")
     monkeypatch.setattr(handoff.time, "sleep", lambda s: None)
+    monkeypatch.setattr(handoff, "_followup_a11y", lambda folder, task: "")  # tests below cover the link path
     return titles, sent, keys
 
 
@@ -260,3 +261,58 @@ def test_session_read_errors(monkeypatch, tmp_path):
         handoff.claude_session_read()
     with pytest.raises(ToolError, match="Invalid session id"):
         handoff.claude_session_read(session_id="../../etc/passwd")
+
+
+def test_followup_presses_enter_when_tab_already_in_front(vs, monkeypatch, tmp_path):
+    """A follow-up lands in the session tab already in front: the title doesn't change, Enter still goes in
+    (only after the prompt box is found and clicked)."""
+    titles, sent, keys = vs
+    monkeypatch.setattr(handoff, "CLAUDE_PROJECTS", tmp_path)
+    titles.append("Claude Code - rose-MCP - Visual Studio Code")
+    monkeypatch.setattr(handoff, "launch_detached", lambda cmd, **kw: sent.append(cmd))  # title stays the same
+    monkeypatch.setattr(handoff, "_wait", lambda pred, s, step=0.15: pred() or None)
+    msg = handoff.hand_to_claude("and add tests", confirm=True, continue_session=True)
+    assert keys[:2] == ["focus-input", ["xdotool", "key", "--clearmodifiers", "Return"]]
+    assert "NOT press Enter" not in msg
+
+
+def test_followup_other_window_in_front_sends_nothing(vs, monkeypatch):
+    titles, sent, keys = vs
+    monkeypatch.setattr(handoff, "_window_for", lambda folder: {"id": "0x1"})
+    monkeypatch.setattr(handoff, "launch_detached", lambda cmd, **kw: titles.append("Firefox"))
+    monkeypatch.setattr(handoff, "_wait", lambda pred, s, step=0.15: pred() or None)
+    msg = handoff.hand_to_claude("and add tests", project="rose-MCP", confirm=True, continue_session=True)
+    assert keys == [] and "NOT press Enter" in msg
+
+
+def test_submit_match_ignores_punctuation(tmp_path, monkeypatch):
+    import json
+    import time
+    ev = tmp_path / "events.jsonl"
+    ev.write_text(json.dumps({"ts": time.time(), "event": "UserPromptSubmit", "cwd": "/x/rose-MCP", "message": "",
+                              "summary": "From Roshan: \u201cbuild macros\u201d \u2014 now"}) + "\n")
+    monkeypatch.setattr("rose.claude_events.EVENTS_PATH", ev)
+    assert handoff._prompt_submitted(Path("/x/rose-MCP"), 'From Roshan: "build macros" - now', time.time() - 5)
+    assert not handoff._prompt_submitted(Path("/x/rose-MCP"), "something else", time.time() - 5)
+
+
+def test_followup_a11y_fills_and_presses_send(monkeypatch):
+    from rose.tools import ui
+    calls = []
+    monkeypatch.setattr(handoff, "_window_for", lambda folder: {"id": "0x1", "title": "Claude - proj - Visual Studio Code"})
+    monkeypatch.setattr(ui, "ui_fill", lambda w, e, t: calls.append(("fill", e, t)) or "Read-back OK: yes")
+    monkeypatch.setattr(ui, "ui_click", lambda w, e: calls.append(("click", e)) or "pressed")
+    monkeypatch.setattr(handoff, "_prompt_submitted", lambda f, t, s: True)
+    out = handoff._followup_a11y(Path("/x/proj"), "and add tests")
+    assert calls == [("fill", "Message input", "and add tests"), ("click", "Send message")]
+    assert out.startswith("Sent the follow-up")
+
+
+def test_followup_a11y_no_panel_falls_back(monkeypatch):
+    from rose.tools import ui
+    monkeypatch.setattr(handoff, "_window_for", lambda folder: {"id": "0x1", "title": "t"})
+
+    def nofill(w, e, t):
+        raise ToolError("No element")
+    monkeypatch.setattr(ui, "ui_fill", nofill)
+    assert handoff._followup_a11y(Path("/x/proj"), "x") == ""

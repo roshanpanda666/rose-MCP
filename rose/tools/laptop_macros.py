@@ -25,7 +25,7 @@ from urllib.parse import quote, quote_plus
 
 from rose.common import ToolError
 from rose.config import ROSE_HOME
-from rose.tools.phone_macros import Macro
+from rose.tools.phone_macros import Macro, list_macros
 
 MACROS: dict[str, Macro] = {}
 SPEAKER = "Stone 190"  # Roshan's Bluetooth speaker
@@ -492,6 +492,23 @@ def m_hand_to_claude(text="", project="", **_):
     return handoff.hand_to_claude(_need(text, "the task (text)"), project=project, confirm=True)
 
 
+@macro("dev", "text (the user's words), project (default: VS Code window in front)",
+       "ask Claude Code a NEW prompt (new session tab in VS Code; Enter pressed and confirmed)",
+       "sends a prompt to Claude Code")
+def m_claude_ask(text="", project="", **_):
+    from rose.tools import handoff
+    return handoff.hand_to_claude(_need(text, "the prompt (text)"), project=project, confirm=True)
+
+
+@macro("dev", "text (the user's words), project (default: VS Code window in front)",
+       "follow-up prompt in the CURRENT Claude Code session (newest session there; Enter pressed and confirmed)",
+       "sends a follow-up to Claude Code")
+def m_claude_followup(text="", project="", **_):
+    from rose.tools import handoff
+    return handoff.hand_to_claude(_need(text, "the prompt (text)"), project=project, confirm=True,
+                                  continue_session=True)
+
+
 @macro("dev", "project", "explain the latest error in a project's run logs")
 def m_explain_error(project="", **_):
     from rose.tools import dev
@@ -563,19 +580,19 @@ for _r, _about in (("work", "work mode: last project + terminal, work music, DND
 
 # ---------------- tools ----------------
 
-def laptop_macro_list() -> list[dict]:
-    """Every laptop macro: name, group, the laptop_macro arguments it reads, and whether it needs confirm=true."""
-    return [{"macro": k, "group": m.group, "args": m.args, "does": m.about,
-             **({"confirm": m.confirm} if m.confirm else {})} for k, m in MACROS.items()]
+def laptop_macro_list(query: str = "") -> dict:
+    """Laptop macro names by group (compact). query: full details (args, confirm) of matching macros only."""
+    return list_macros(MACROS, query)
 
 
 def laptop_macro(macro: str, target: str = "", text: str = "", query: str = "", value: str = "",
                  project: str = "", confirm: bool = False) -> object:
-    """Whole laptop task in ONE call: open_project(target), to_monitor, youtube_play(query), speaker, volume,
-    git_status(project), work_mode... macro='list' shows all. Send/kill/suspend/record/run-code need confirm=true."""
+    """Whole laptop task in ONE call: claude_ask/claude_followup(text,project), open_project(target), open_folder,
+    youtube_play(query), volume(value), git_status(project), work_mode... Guess names; don't list. Sends/kills/power
+    need confirm=true."""
     name = macro.strip().lower().replace("-", "_").replace(" ", "_")
     if name in ("list", "help", ""):
-        return laptop_macro_list()
+        return laptop_macro_list(query)
     m = MACROS.get(name)
     if not m:
         import difflib
