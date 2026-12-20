@@ -73,6 +73,7 @@ class MicStream:
         self.losses = 0  # times the mic went away mid-stream
         self.last_error: str | None = None
         self.done = False
+        self._lock = threading.Lock()  # shutdown() runs on another thread while read() opens parec
 
     @property
     def live(self) -> bool:
@@ -87,15 +88,28 @@ class MicStream:
         if self.proc is not None:
             self._drop()  # it ended under us: reap it before asking for another
         try:
-            self.proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except OSError as e:
             self.proc, self.last_error = None, f"{type(e).__name__}: {e}"
+            return False
+        with self._lock:
+            if self.done:  # shut down while parec was starting: don't keep it
+                late = proc
+            else:
+                late, self.proc = None, proc
+        if late is not None:
+            late.kill()
+            try:
+                late.wait(timeout=1)
+            except Exception:  # it is dead either way
+                pass
             return False
         self.opens += 1
         return True
 
     def _drop(self) -> None:
-        proc, self.proc = self.proc, None
+        with self._lock:
+            proc, self.proc = self.proc, None
         if proc is None:
             return
         proc.kill()
@@ -110,7 +124,8 @@ class MicStream:
 
     def shutdown(self) -> None:
         """Close the mic for good: read() returns b"" from now on."""
-        self.done = True
+        with self._lock:
+            self.done = True
         self._drop()
 
     def read(self, n: int = CHUNK) -> bytes:
@@ -135,6 +150,8 @@ class MicStream:
                 except Exception:  # telling someone must never stop the mic
                     pass
             self.stop.wait(REOPEN_WAITS[min(tries - 1, len(REOPEN_WAITS) - 1)])
+        if self.done:
+            self._drop()  # belt and braces: nothing opened late outlives shutdown()
         return b""
 
 
