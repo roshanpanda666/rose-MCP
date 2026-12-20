@@ -41,6 +41,7 @@ DEV = [
     "git_*", "project_*", "explain_error", "docker", "github_*", "list_commands", "run_command", "stop_process",
     "activity_today", "standup", "forge_*", "freellm_*", "package_updates", "screen_ocr", "take_screenshot",
     "list_windows", "focus_window", "open_url", "open_app", "list_apps", "list_triggers", "claude_usage",
+    "laptop_macro*",
 ]
 
 PHONE = [
@@ -63,7 +64,7 @@ DESKTOP = [
     "mic_*", "motion_*", "recording_*", "run_routine", "list_routines", "save_routine", "schedule_*",
     "list_triggers", "write_file", "move_file", "create_folder", "copy_file", "trash_file", "edit_file",
     "zip_files", "unzip_file", "sort_downloads", "package_updates", "open_project", "list_projects",
-    "activity_today", "standup", "rose_maintenance", "push_status", "claude_usage",
+    "activity_today", "standup", "rose_maintenance", "push_status", "claude_usage", "laptop_macro*",
 ]
 
 # Picked from the claude.ai connector's real call log (most used first). Anything else: rose_tools/rose_tool.
@@ -72,6 +73,7 @@ VOICE = [
     "screen_ocr", "focus_window", "phone_screenshot", "phone_tap", "phone_ui_list", "open_url", "search_files",
     "open_app", "mouse_click", "close_window", "memory_recall", "hand_to_claude", "click_on_screen", "read_file",
     "phone_click_text", "run_steps", "jarvis_look", "where_am_i", "screen_marks", "click_mark",
+    "phone_macro", "laptop_macro",
     # list_dir, phone_open_url, open_path (least used) left for rose_tool: room for the 3 above at the same size
 ]
 

@@ -79,6 +79,8 @@ GUI_TOOLS = {"hand_to_claude", "phone_call", "phone_message", "phone_voice_note"
              "phone_volume", "phone_media", "phone_setting", "phone_screen", "phone_notifications",
              "phone_call_control", "phone_alarm", "phone_open_url", "phone_display", "phone_scroll",
              "phone_speak", "phone_stop_sound", "phone_power", "phone_lost_mode", "phone_selfie",
+             # one-call macros: they tap, type and launch like the tools they wrap
+             "phone_macro", "laptop_macro",
              # run code or act later without the user watching
              "project_run", "save_routine", "schedule_add",
              # move data off the laptop

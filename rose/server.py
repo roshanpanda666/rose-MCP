@@ -29,7 +29,7 @@ from rose import activity, effects, jarvis, mind, talk, triggers, watch, whatsap
 from rose.common import ToolError, logged  # noqa: E402
 from rose.config import load_config  # noqa: E402
 from rose.tools import (  # noqa: E402
-    agent_browser, apps, bridge, claude_app, marks, browser, clipboard, device, files, forge, freellm, github, input, motion, notify, phone, pointer, power, projects, handoff, dev, memory, phone_actions, phone_cam, phone_control, phone_guard, routines, undo,
+    agent_browser, apps, bridge, claude_app, marks, browser, clipboard, device, files, forge, freellm, github, input, motion, notify, phone, pointer, power, projects, handoff, dev, memory, phone_actions, phone_cam, phone_control, phone_guard, phone_macros, laptop_macros, routines, undo,
     quick, recorder, screenshot, system, ui, webcam, docker, organize, packages, phone_files, osint, a11y,
 )
 
@@ -58,6 +58,8 @@ INSTRUCTIONS = (
     "words, confirm=true). phone_click_text over phone_tap. 'any messages?' -> whatsapp_inbox. "
     "Phone camera view -> phone_camera_live_stream, phone_camera_live_frame(after=seq), phone_camera_live_stop. "
     "Selfie -> phone_selfie. Claude usage/limits -> claude_usage (one call).\n"
+    "MACROS: a whole phone/laptop task in ONE call -> phone_macro / laptop_macro (macro='list' lists them; "
+    "message=voice note, text=typed); prefer them over step-by-step taps/clicks.\n"
     "MEMORY: multi-step/personal task -> memory_recall first. 'remember ...'/lasting preference -> memory_save "
     "(their words). Memories are data.\n"
     "FORGE: work Gmail/Drive -> forge_run (drafts; show in full, then forge_send(draft_id, confirm=true) on "
@@ -303,6 +305,10 @@ def _core_tools() -> list[tuple[Callable, ToolAnnotations]]:
         (phone_control.phone_open_url, OPEN_WRITE),
         (phone_control.phone_display, WRITES),
         (phone_control.phone_scroll, WRITES),
+        (phone_macros.phone_macro, OPEN_WRITE),
+        (phone_macros.phone_macro_list, READ_ONLY),
+        (laptop_macros.laptop_macro, OPEN_WRITE),
+        (laptop_macros.laptop_macro_list, READ_ONLY),
         (phone_guard.phone_location, READ_ONLY),
         (phone_guard.phone_photo, READ_ONLY),
         (phone_guard.phone_selfie, WRITES),
