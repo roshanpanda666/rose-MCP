@@ -464,6 +464,8 @@ def _phone_loop() -> None:
     while True:
         if load_config().get("watch_enabled", True):
             _safe("phone", _tick_phone)
+        from rose.tools import phone_jarvis  # phone Jarvis idle / lost-mode auto-off (no ADB while it is off)
+        _safe("phone_jarvis", phone_jarvis.idle_tick)
         time.sleep(PHONE_EVERY)
 
 

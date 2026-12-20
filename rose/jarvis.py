@@ -1430,20 +1430,39 @@ def running() -> bool:
 
 # ---------------- tools ----------------
 
-def jarvis_start(monitor: int | None = None) -> dict:
-    """Jarvis mode: watch the screen locally and keep its text in memory (never saved), so jarvis_look reads
-    it as cheap text. Start ONLY when the user asks in chat. monitor: index, or all."""
+def jarvis_start(monitor: int | None = None, device: str = "laptop") -> dict:
+    """Jarvis mode: keep the screen's text in memory (never saved) for jarvis_look. Start ONLY when the user
+    asks in chat. monitor: index, or all. device='phone' ('phone Jarvis'): fast phone reading via Portal, read
+    with phone_ui_list."""
+    if _device(device) == "phone":
+        from rose.tools import phone_jarvis
+        return phone_jarvis.start()
     return start("chat", monitor)
 
 
-def jarvis_stop() -> str:
-    """Stop Jarvis mode and forget the screen text."""
+def jarvis_stop(device: str = "laptop") -> str:
+    """Stop Jarvis mode and forget the screen text. device="phone" ('turn off phone Jarvis'): switch Portal's
+    accessibility service off on the phone."""
+    if _device(device) == "phone":
+        from rose.tools import phone_jarvis
+        return phone_jarvis.stop()
     return stop("stopped by request")
 
 
-def jarvis_status() -> dict:
-    """Jarvis mode: off/running/paused (why), poll interval, frames, OCR runs, text age. No screen content."""
+def jarvis_status(device: str = "laptop") -> dict:
+    """Jarvis mode: off/running/paused (why), poll interval, frames, OCR runs, text age. No screen content.
+    device="phone": phone Jarvis on/off, idle time, reads."""
+    if _device(device) == "phone":
+        from rose.tools import phone_jarvis
+        return phone_jarvis.status()
     return status()
+
+
+def _device(device: str) -> str:
+    d = str(device or "laptop").strip().lower()
+    if d not in ("laptop", "phone"):
+        raise ToolError("device must be 'laptop' or 'phone'.")
+    return d
 
 
 def where_am_i(chars: int = HERE_CHARS) -> dict:
