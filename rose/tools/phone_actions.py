@@ -15,9 +15,13 @@ the chat). Calling and sending need confirm=true: Rose passes it only when the u
 from __future__ import annotations
 
 import difflib
+import os
 import re
+import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from urllib.parse import quote
 
 from rose.common import ToolError
@@ -253,6 +257,17 @@ def _find_node(nodes, ids=(), descs=(), texts=()):
     return None
 
 
+def _whatsapp_recipient(who: str, tool: str) -> tuple[str, str]:
+    """(name, number) of ONE person on WhatsApp. Someone who just texted: the exact chat they wrote from.
+    A WhatsApp group: ToolError (only people can be sent to)."""
+    from rose import whatsapp_autoreply
+    group = whatsapp_autoreply.inbox_group(who)
+    if group:
+        raise ToolError(f"'{group}' is a WhatsApp group. {tool} can only send to one person, so nothing "
+                        "was sent. Tell the user to post it in the group themselves.")
+    return whatsapp_autoreply.inbox_contact(who) or _resolve(who)
+
+
 def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool = False) -> str:
     """Send a message to ONE person: contact name exactly as the user said it, or a number; app whatsapp
     (default) or sms. Groups can't be messaged: say so, never pick a similar name. Needs confirm=true."""
@@ -264,15 +279,7 @@ def phone_message(who: str, message: str, app: str = "whatsapp", confirm: bool =
     app = app.strip().lower()
     if app not in ("whatsapp", "sms"):
         raise ToolError("app must be 'whatsapp' or 'sms'.")
-    hit = None
-    if app == "whatsapp":  # someone who just texted: answer the exact chat they wrote from
-        from rose import whatsapp_autoreply
-        group = whatsapp_autoreply.inbox_group(who)
-        if group:
-            raise ToolError(f"'{group}' is a WhatsApp group. phone_message can only send to one person, so nothing "
-                            "was sent. Tell the user to post it in the group themselves.")
-        hit = whatsapp_autoreply.inbox_contact(who)
-    name, number = hit or _resolve(who)
+    name, number = _whatsapp_recipient(who, "phone_message") if app == "whatsapp" else _resolve(who)
     if not confirm:
         raise ToolError(f"This sends to {name} ({number}) on {app}: \"{message[:120]}\". If the user asked for it, "
                         "call again with confirm=true.")
@@ -314,3 +321,86 @@ def _send_message(name: str, number: str, message: str, app: str, check_sent: bo
         from rose import whatsapp_autoreply
         whatsapp_autoreply.note_sent(name, number, message)
     return f"Sent to {name} ({number}) on {app}: \"{message[:120]}\"."  # no after-send wait (user's choice)
+
+
+# ---------------- WhatsApp voice note ----------------
+
+MAX_VOICE_NOTE = 1500
+VOICE_NOTE_VOICE = "af_heart"  # Kokoro voice (Piper sounded too robotic, 2026-12-20)
+KOKORO_HOME = Path(os.environ.get("ROSE_KOKORO_HOME", Path.home() / ".local" / "share" / "rose-kokoro"))
+KOKORO_HELPER = Path(__file__).resolve().parent.parent / "kokoro_helper.py"
+_CLOCK = re.compile(r"(\d{1,2}):(\d{2})")
+
+
+def _kokoro(text: str) -> bytes:
+    """WAV of `text` in Rose's Kokoro voice, made by the Kokoro sidecar (its own venv; slow is fine)."""
+    py = KOKORO_HOME / "venv" / "bin" / "python"
+    if not py.exists() or not (KOKORO_HOME / "models" / "kokoro-v1.0.onnx").exists():
+        raise ToolError("Kokoro voice isn't installed (run scripts/setup_kokoro.sh in rose-MCP). Nothing was sent.")
+    voice = str(load_config().get("voice_note_voice", VOICE_NOTE_VOICE) or VOICE_NOTE_VOICE)
+    with tempfile.TemporaryDirectory(prefix="rose-vn-") as d:
+        out = Path(d) / "note.wav"
+        try:
+            p = subprocess.run([str(py), "-I", str(KOKORO_HELPER), voice, "1.0", str(out)], input=text,
+                               capture_output=True, text=True, timeout=300, cwd=str(KOKORO_HOME))
+        except subprocess.TimeoutExpired:
+            raise ToolError("Kokoro took longer than 300 s. Nothing was sent.") from None
+        if p.returncode or not out.exists():
+            raise ToolError("Kokoro failed: " + (p.stderr or "no output").strip()[-300:] + " Nothing was sent.")
+        return out.read_bytes()
+
+
+def _voice_note_in_chat(nodes: list[dict], name: str, sent_at: float) -> bool:
+    """The chat with `name` is open and its newest bubble is our audio message, stamped this minute or the last."""
+    if not any(n["id"].endswith("conversation_contact_name") and name.lower() in n["text"].lower() for n in nodes):
+        return False
+    bubbles = [n for n in nodes if n["desc"].startswith(("You, audio message", "You, voice message"))]
+    if not bubbles:
+        return False
+    stamp = _CLOCK.search(max(bubbles, key=lambda n: n["y"])["desc"])
+    if not stamp:
+        return False
+    ok = set()
+    for t in (sent_at - 60, sent_at, sent_at + 60):  # phone clock may show 12 h or 24 h time
+        lt = time.localtime(t)
+        ok |= {(lt.tm_hour, lt.tm_min), (lt.tm_hour % 12 or 12, lt.tm_min)}
+    return (int(stamp.group(1)), int(stamp.group(2))) in ok
+
+
+def phone_voice_note(who: str, text: str, confirm: bool = False) -> str:
+    """WhatsApp voice note to ONE person in Rose's voice saying `text` (the user's own words, never empty).
+    Contact exactly as said, or a number; no groups, never a similar name. Needs confirm=true."""
+    text = text.strip()
+    if not text:
+        raise ToolError("Give the words for the voice note.")
+    if len(text) > MAX_VOICE_NOTE:
+        raise ToolError(f"Voice note text too long ({len(text)} chars, max {MAX_VOICE_NOTE}). Send it as "
+                        "several voice notes, or as a text with phone_message.")
+    name, number = _whatsapp_recipient(who, "phone_voice_note")
+    if not confirm:
+        raise ToolError(f"This sends {name} ({number}) a WhatsApp voice note in Rose's voice saying: "
+                        f"\"{text[:120]}\". If the user asked for it, call again with confirm=true.")
+    from rose.tools import phone_guard
+    _awake()
+    uri = phone_guard._push_audio(phone_guard._to_opus(_kokoro(text)), ext="ogg")
+    sent_at = time.time()
+    # With a jid, WhatsApp sends the shared clip to that chat straight away (no preview screen).
+    phone._shell("am", "start", "-a", "android.intent.action.SEND", "-t", "audio/ogg",
+                 "--eu", "android.intent.extra.STREAM", uri, "--es", "jid", f"{number.lstrip('+')}@s.whatsapp.net",
+                 "--grant-read-uri-permission", "-p", "com.whatsapp")
+    time.sleep(1.0)
+
+    def seen(nodes):
+        if any("not on whatsapp" in t or "isn't on whatsapp" in t for t in (n["text"].lower() for n in nodes)):
+            return "notwa"
+        return _voice_note_in_chat(nodes, name, sent_at)
+
+    got = _wait_ui(seen, 10)
+    if got == "notwa":
+        raise ToolError(f"{name} ({number}) isn't on WhatsApp. Nothing was sent.")
+    if not got:
+        return (f"Asked WhatsApp to send {name} ({number}) the voice note, but couldn't see it in the chat. "
+                "Don't send it again: check the phone first.")
+    from rose import whatsapp_autoreply  # the user's own words: Rose's WhatsApp inbox and auto-reply should know
+    whatsapp_autoreply.note_sent(name, number, f"[voice note] {text}")
+    return f"Sent {name} ({number}) a WhatsApp voice note in Rose's voice: \"{text[:120]}\"."

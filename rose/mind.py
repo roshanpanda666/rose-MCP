@@ -63,7 +63,7 @@ SKIP_TOOLS = {"check_approval", "observation_stats", "undo_history", "mouse_posi
               "webcam_live_frame", "memory_recall", "memory_graph", "memory_search", "memory_list",
               "memory_write", "memory_link", "memory_save", "memory_forget", "bridge_read"}
 SKIP_PATTERNS = (re.compile(r"_status$"), re.compile(r"^list_"), re.compile(r"_live_"), re.compile(r"_stats$"))
-PERSON_ARGS = {"phone_call": "who", "phone_message": "who", "bridge_post": "to"}
+PERSON_ARGS = {"phone_call": "who", "phone_message": "who", "phone_voice_note": "who", "bridge_post": "to"}
 PROJECT_ARGS = ("project", "name", "repo", "path", "file", "folder", "cwd")
 
 _read_only: dict[str, bool] = {}

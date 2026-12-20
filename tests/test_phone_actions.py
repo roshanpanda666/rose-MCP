@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time as time_mod  # A.time.sleep is patched in tests; the clock itself is real
+
 import pytest
 
 from rose.common import ToolError
@@ -122,3 +124,84 @@ def test_click_text_and_list_refuse_when_locked(ph, monkeypatch):
         with pytest.raises(ToolError, match="locked"):
             call()
     assert not any(c[:2] == ("input", "tap") for c in ph)
+
+
+# ---------------- WhatsApp voice note ----------------
+
+@pytest.fixture
+def vn(ph, monkeypatch):
+    from rose import whatsapp_autoreply as W
+    from rose.tools import phone_guard as G
+    monkeypatch.setattr(W, "inbox_group", lambda who: None)
+    monkeypatch.setattr(W, "inbox_contact", lambda who: None)
+    noted, made = [], []
+    monkeypatch.setattr(W, "note_sent", lambda *a: noted.append(a))
+    monkeypatch.setattr(A, "_kokoro", lambda text: made.append(text) or b"WAV")
+    monkeypatch.setattr(G, "_to_opus", lambda audio: b"OGG")
+    monkeypatch.setattr(G, "_push_audio", lambda data, ext="mp3": "content://media/external/audio/media/7")
+    return ph, noted, made
+
+
+def _chat(name, desc):
+    return [{"text": name, "desc": name, "id": "com.whatsapp:id/conversation_contact_name", "cls": "TextView",
+             "clickable": False, "pkg": "com.whatsapp", "x": 400, "y": 170, "x1": 263, "x2": 670},
+            {"text": "", "desc": desc, "id": "com.whatsapp:id/main_layout", "cls": "LinearLayout",
+             "clickable": True, "pkg": "com.whatsapp", "x": 700, "y": 2080, "x1": 352, "x2": 1040}]
+
+
+def _now_desc():
+    lt = time_mod.localtime()
+    return f"You, audio message, 5 seconds, {lt.tm_hour % 12 or 12}:{lt.tm_min:02d}\u202fpm, sent"
+
+
+def test_voice_note_needs_words_and_confirm(vn):
+    shell, noted, made = vn
+    with pytest.raises(ToolError, match="Give the words"):
+        A.phone_voice_note("rahul sharma", "   ", confirm=True)
+    with pytest.raises(ToolError, match="too long"):
+        A.phone_voice_note("rahul sharma", "x" * (A.MAX_VOICE_NOTE + 1), confirm=True)
+    with pytest.raises(ToolError, match="confirm=true"):
+        A.phone_voice_note("rahul sharma", "on my way")
+    with pytest.raises(ToolError, match="Several contacts"):
+        A.phone_voice_note("rahul", "on my way", confirm=True)
+    assert shell == [] and made == [] and noted == []          # no audio made, nothing sent
+
+
+def test_voice_note_refuses_groups(vn, monkeypatch):
+    from rose import whatsapp_autoreply as W
+    monkeypatch.setattr(W, "inbox_group", lambda who: "Prachi's wedding")
+    with pytest.raises(ToolError, match="phone_voice_note can only send to one person"):
+        A.phone_voice_note("Prachi's wedding", "congrats", confirm=True)
+    assert vn[0] == []
+
+
+def test_voice_note_sends_to_the_resolved_chat(vn, monkeypatch):
+    shell, noted, made = vn
+    monkeypatch.setattr(A, "_ui", lambda: _chat("Rahul Sharma", _now_desc()))
+    msg = A.phone_voice_note("rahul sharma", "on my way", confirm=True)
+    assert msg.startswith("Sent Rahul Sharma (+919876543210) a WhatsApp voice note")
+    assert made == ["on my way"]
+    cmd = shell[-1]
+    assert cmd[:6] == ("am", "start", "-a", "android.intent.action.SEND", "-t", "audio/ogg")
+    assert "919876543210@s.whatsapp.net" in cmd and "content://media/external/audio/media/7" in cmd
+    assert cmd[-2:] == ("-p", "com.whatsapp")
+    assert noted == [("Rahul Sharma", "+919876543210", "[voice note] on my way")]
+
+
+def test_voice_note_unseen_is_not_resent(vn, monkeypatch):
+    shell, noted, _ = vn
+    monkeypatch.setattr(A, "_ui", lambda: _chat("Rahul Sharma", "You, audio message, 5 seconds, 3:07\u202fam, read"))
+    monkeypatch.setattr(A.time, "monotonic", iter(range(0, 1000, 20)).__next__)  # _wait_ui gives up at once
+    msg = A.phone_voice_note("rahul sharma", "on my way", confirm=True)
+    assert "Don't send it again" in msg and noted == []
+    assert sum(1 for c in shell if "android.intent.action.SEND" in c) == 1
+
+
+def test_voice_note_needs_kokoro(ph, monkeypatch, tmp_path):
+    from rose import whatsapp_autoreply as W
+    monkeypatch.setattr(W, "inbox_group", lambda who: None)
+    monkeypatch.setattr(W, "inbox_contact", lambda who: None)
+    monkeypatch.setattr(A, "KOKORO_HOME", tmp_path)
+    with pytest.raises(ToolError, match="setup_kokoro.sh"):
+        A.phone_voice_note("rahul sharma", "on my way", confirm=True)
+    assert not any("android.intent.action.SEND" in c for c in ph)

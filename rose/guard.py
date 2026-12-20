@@ -70,7 +70,7 @@ UNTRUSTED_TOOLS = {
 
 # Mouse/keyboard control from a remote client needs approval, because a click can press "Send"
 # without any confirm step.
-GUI_TOOLS = {"hand_to_claude", "phone_call", "phone_message", "phone_click_text", "mouse_click", "mouse_move", "click_on_screen", "claude_usage", "run_routine", "scroll", "type_text", "press_keys", "ui_click", "ui_fill",
+GUI_TOOLS = {"hand_to_claude", "phone_call", "phone_message", "phone_voice_note", "phone_click_text", "mouse_click", "mouse_move", "click_on_screen", "claude_usage", "run_routine", "scroll", "type_text", "press_keys", "ui_click", "ui_fill",
              "browser_click", "browser_fill", "browser_press",
              # agent-browser drives the user's signed-in browser: opening a URL can leak data too
              "agent_browser_open", "agent_browser_click", "agent_browser_fill", "agent_browser_press",
@@ -88,7 +88,7 @@ GUI_TOOLS = {"hand_to_claude", "phone_call", "phone_message", "phone_click_text"
 # These run code, act later unattended, move data off the laptop, or use the camera/mic.
 NO_GRANT_TOOLS = {"hand_to_claude", "project_run", "docker", "git_commit", "write_file", "edit_file", "move_file",
                   "copy_file", "trash_file", "unzip_file", "new_project", "run_routine", "save_routine",
-                  "schedule_add", "send_to_phone", "forge_run", "forge_send", "phone_call", "phone_message",
+                  "schedule_add", "send_to_phone", "forge_run", "forge_send", "phone_call", "phone_message", "phone_voice_note",
                   "phone_call_control", "phone_power", "power_control", "stop_process", "wifi_connect",
                   "memory_forget", "agent_browser_open", "agent_browser_fill", "phone_open_url",
                   # Jarvis mode watches the screen continuously: every start is its own decision

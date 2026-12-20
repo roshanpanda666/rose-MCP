@@ -54,7 +54,8 @@ INSTRUCTIONS = (
     "'hand/tell/ask Claude ...' -> hand_to_claude(task, project, confirm=true) with the user's words. Commits: "
     "show message+diff, ask, git_commit(confirm=true), never push.\n"
     "PHONE: phone_call/phone_message(contact as said, confirm=true; app='whatsapp'|'sms'); ask if ambiguous; "
-    "message = user's words, never empty. phone_click_text over phone_tap. 'any messages?' -> whatsapp_inbox. "
+    "message = user's words, never empty. Voice note in Rose's voice -> phone_voice_note(contact, text = user's "
+    "words, confirm=true). phone_click_text over phone_tap. 'any messages?' -> whatsapp_inbox. "
     "Phone camera view -> phone_camera_live_stream, phone_camera_live_frame(after=seq), phone_camera_live_stop. "
     "Selfie -> phone_selfie. Claude usage/limits -> claude_usage (one call).\n"
     "MEMORY: multi-step/personal task -> memory_recall first. 'remember ...'/lasting preference -> memory_save "
@@ -288,6 +289,7 @@ def _core_tools() -> list[tuple[Callable, ToolAnnotations]]:
         (phone_actions.phone_contacts, READ_ONLY),
         (phone_actions.phone_call, OPEN_WRITE),
         (phone_actions.phone_message, OPEN_WRITE),
+        (phone_actions.phone_voice_note, OPEN_WRITE),
         (phone_actions.phone_ui_list, READ_ONLY),
         (phone_actions.phone_click_text, WRITES),
         (phone_control.phone_volume, WRITES),

@@ -667,9 +667,19 @@ def _to_mp3(src: bytes | Path, repeat: int = 1) -> bytes:
     return p.stdout
 
 
-def _push_audio(mp3: bytes) -> str:
+def _to_opus(audio: bytes) -> bytes:
+    """Ogg/Opus, mono 48 kHz: the format of WhatsApp's own voice notes."""
+    p = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-ac", "1", "-ar", "48000", "-c:a", "libopus",
+                        "-b:a", "32k", "-application", "voip", "-f", "ogg", "pipe:1"], input=audio,
+                       capture_output=True, timeout=120)
+    if not p.stdout:
+        raise ToolError("Couldn't convert the audio: " + p.stderr.decode(errors="replace")[-200:])
+    return p.stdout
+
+
+def _push_audio(mp3: bytes, ext: str = "mp3") -> str:
     """Put the clip on the phone and return its MediaStore content:// URI (apps and the Clock can read it)."""
-    name = f"rose-{_stamp()}.mp3"
+    name = f"rose-{_stamp()}.{ext}"
     local = _out(name)
     local.write_bytes(mp3)
     phone._adb("shell", f"mkdir -p {PHONE_DIR}", timeout=15)
