@@ -30,7 +30,19 @@ def _ocr() -> Entry:
     return Entry("ocr", "RapidOCR PP-OCRv6 tiny (6.9 MB): screen OCR", status, ocr.fetch_models)
 
 
-REGISTRY: list[Callable[[], Entry]] = [_ocr]
+def _omniparser() -> Entry:
+    from rose import omniparser
+
+    def status() -> str:
+        if not omniparser.detector_ready():
+            return "detector missing"
+        cap = "with captions" if omniparser.captioner_ready() else "no captioner"
+        return f"ready, {cap}" + ("" if omniparser.enabled() else " (off: omniparser_enabled)")
+    return Entry("omniparser", "OmniParser V2 icon detector (ONNX) + optional Florence-2: screen_marks fallback",
+                 status, omniparser.fetch_models)
+
+
+REGISTRY: list[Callable[[], Entry]] = [_ocr, _omniparser]
 
 
 def entries() -> list[Entry]:

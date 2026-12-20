@@ -118,3 +118,4 @@ def test_models_cli_lists_ocr(capsys):
     assert models.cli("status") == 0
     assert "ocr" in capsys.readouterr().out
     assert models.cli("fetch", "nope") == 1
+

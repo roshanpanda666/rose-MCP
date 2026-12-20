@@ -50,3 +50,25 @@ Through ROSE's own functions (the same images; load 7-8; medians of 3; engine sw
 
 One-time cost: the first OCR in a process loads the models, 2.45 s (lazy, never at server start).
 The Jarvis live watcher keeps tesseract-style inputs (remote-desktop enhancement), so it gains less.
+
+## 2. OmniParser V2 fallback for screen_marks
+
+When the tree and OCR both find too little (under 3 named controls and under 3 words), screen_marks asks
+OmniParser's icon detector (fine-tuned YOLOv8, exported once to ONNX, run with ONNX Runtime on CPU; CUDA
+when present). Off unless `omniparser_enabled = true`. Loaded on first use. Marks work with click_mark.
+
+Test images: a synthetic 1280x720 game HUD with no text (9 round play buttons, 6 hearts, a health bar,
+8 star shapes), and the 1920x1080 VS Code screen. Load average 4-5.
+
+| | Game HUD (no text) | VS Code screen |
+|---|---|---|
+| Before: the edge-blob icon heuristic | 8 marks, 16 ms | 134 blobs (30 kept), 64 ms |
+| After: OmniParser detector, first call (lazy load) | 21 elements, 844 ms | 104 elements, 730 ms |
+| After: OmniParser detector, warm | 596 ms | 662 ms |
+| Through `screen_marks`' hook, warm (load 8-9) | 21 elements, 915 ms | not used: the tree and OCR are rich |
+
+Check: on the HUD, ultralytics' own predict with the .pt weights finds the same 21 boxes as ROSE's ONNX
+decoding. Peak memory of a process using the detector: 463 MB.
+
+Captions (Florence-2) are not live. See the note in rose/omniparser.py. Until they are, elements carry the
+OCR words inside them, or no label.

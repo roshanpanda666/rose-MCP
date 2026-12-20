@@ -172,6 +172,7 @@ DEFAULT_CONFIG = {
     "fast_commands": "jarvis",
     "electron_accessibility": True,
     "ocr_engine": "auto",
+    "omniparser_enabled": False,
 }
 
 _COMMENTS = {
@@ -322,6 +323,9 @@ _COMMENTS = {
                                "--force-renderer-accessibility + ACCESSIBILITY_ENABLED=1 so ui_* can see them"),
     "ocr_engine": ('"auto" = RapidOCR when installed with its models (`rose models fetch ocr`), else tesseract; '
                    '"rapidocr" (same, explicit) or "tesseract" (always the old engine)'),
+    "omniparser_enabled": ("screen_marks falls back to OmniParser V2 (YOLOv8 icon detector + optional Florence-2 "
+                           "captions) when the accessibility tree and OCR both find too little (games, canvases). "
+                           "Needs `rose models fetch omniparser`. Loaded on first use; CPU unless a GPU is present"),
 }
 
 
