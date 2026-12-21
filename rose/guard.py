@@ -43,7 +43,7 @@ APPROVE_PATH = "/rose/approve"
 RATE_LIMIT = (150, 60)  # max calls per remote caller per window (seconds)
 # Live views poll frames many times a second; they get their own, larger budget so they never use up the
 # caller's normal one (a live view left open would otherwise block the assistant's tool calls).
-LIVE_FRAME_TOOLS = {"webcam_live_frame", "screen_frame", "phone_camera_live_frame"}
+LIVE_FRAME_TOOLS = {"webcam_live_frame", "screen_frame", "phone_camera_live_frame", "vision_look"}
 LIVE_RATE_LIMIT = (900, 60)
 
 # Short on purpose: it rides on every outside-content result; the server instructions carry the full rule.
@@ -66,7 +66,7 @@ UNTRUSTED_TOOLS = {
     "today_overview", "failure_report",
     "clipboard_history", "screen_ocr", "claude_usage", "find_on_screen", "screen_elements", "docker", "list_routines",
     "list_triggers", "phone_get_files", "check_approval", "undo_history", "recording_list", "jarvis_look",
-    "phone_camera_live_stream", "phone_camera_live_frame",
+    "phone_camera_live_stream", "phone_camera_live_frame", "vision_look",
     "image_osint", "place_lookup", "own_asset_check",
 }
 
@@ -80,6 +80,7 @@ GUI_TOOLS = {"hand_to_claude", "phone_call", "phone_message", "phone_voice_note"
              "phone_connect", "phone_tap", "phone_swipe", "phone_type", "phone_key", "phone_open_app",
              "phone_volume", "phone_media", "phone_setting", "phone_screen", "phone_notifications",
              "phone_call_control", "phone_alarm", "phone_open_url", "phone_display", "phone_scroll",
+             "vision_start",
              "phone_speak", "phone_stop_sound", "phone_power", "phone_lost_mode", "phone_selfie",
              # one-call macros: they tap, type and launch like the tools they wrap
              "phone_macro", "laptop_macro",
@@ -132,6 +133,8 @@ ALWAYS_APPROVE = {"webcam_capture", "webcam_live_frame", "webcam_live_stream", "
                   # the phone's camera, microphone and whereabouts
                   "phone_location", "phone_photo", "phone_selfie", "phone_mic_record", "phone_lost_mode",
                   "phone_camera_live_stream", "phone_camera_live_frame",
+                  # vision mode: the phone camera with an AR overlay (same gate as the live camera)
+                  "vision_start", "vision_look",
                   # continuous screen watching (Jarvis mode): only the user starts it, out of band for remotes
                   "jarvis_start"}
 

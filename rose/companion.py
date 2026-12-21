@@ -984,7 +984,7 @@ EMOJI_FONT = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"
 # tool -> what she holds (same table as the phone app); the big four are drawn props, the rest an emoji in hand
 TOOL_PROPS = [
     (r"^webcam_capture$", "camera"), (r"^(take_screenshot|screen_frame|phone_screenshot)$", "tablet"),
-    (r"^webcam_live|^phone_camera_live", "binos"), (r"^mic_live|^audio_devices$", "headphones"),
+    (r"^webcam_live|^phone_camera_live|^vision_", "binos"), (r"^mic_live|^audio_devices$", "headphones"),
     (r"^(search_files|find_on_screen|ui_read|ui_list|browser_read|read_file|list_dir|github_|observation_stats|"
      r"list_windows)", "🔍"),
     (r"^(type_text|press_keys|ui_fill|browser_fill|clipboard_write|phone_type)$", "⌨️"),

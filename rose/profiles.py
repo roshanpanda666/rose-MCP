@@ -4,7 +4,7 @@ Profiles are lists of tool names or glob patterns ("phone_*"). Built in:
   dev      code work: files, git, projects, Claude Code handoff, GitHub, Docker, Forge, FreeLLMAPI
   phone    the Android phone plus light laptop control (media, volume, apps, screen, routines)
   desktop  laptop control: apps, windows, input, accessibility tree, browser, audio, Wi-Fi, recording
-  voice    lean set for Claude voice/chat on claude.ai (27 tools); every other tool stays reachable
+  voice    lean set for Claude voice/chat on claude.ai (30 tools); every other tool stays reachable
            through rose_tools (find) + rose_tool (call), so the per-request tool list is ~4x smaller
   full     every tool (the default, so nothing changes until you pick profiles)
 Every profile except voice also gets CORE (approvals, undo, memory, notifications, today's agenda, ...).
@@ -51,7 +51,7 @@ PHONE = [
     "screen_ocr", "click_on_screen", "find_on_screen", "screen_elements", "ui_list", "ui_read", "ui_click",
     "ui_fill", "press_keys", "type_text", "webcam_*", "list_cameras", "mic_*", "motion_*", "recording_*",
     "run_routine", "list_routines", "schedule_*", "open_project", "list_projects", "hand_to_claude",
-    "claude_job_status", "claude_session_read", "activity_today", "standup", "browser_bookmarks",
+    "claude_job_status", "claude_session_read", "activity_today", "standup", "browser_bookmarks", "vision_*",
 ]
 
 DESKTOP = [
@@ -73,7 +73,7 @@ VOICE = [
     "screen_ocr", "focus_window", "phone_screenshot", "phone_tap", "phone_ui_list", "open_url", "search_files",
     "open_app", "mouse_click", "close_window", "memory_recall", "hand_to_claude", "click_on_screen", "read_file",
     "phone_click_text", "run_steps", "jarvis_look", "where_am_i", "screen_marks", "click_mark",
-    "phone_macro", "laptop_macro",
+    "phone_macro", "laptop_macro", "vision_start", "vision_look", "vision_annotate",
     # list_dir, phone_open_url, open_path (least used) left for rose_tool: room for the 3 above at the same size
 ]
 

@@ -490,6 +490,8 @@ _MANUAL = {
     "webcam_live_frame": "camera on", "webcam_live_stream": "camera on", "webcam_live_stop": "pairs with stream",
     "phone_camera_live_stream": "phone camera on", "phone_camera_live_frame": "needs the phone camera stream",
     "phone_camera_live_stop": "pairs with stream",
+    "vision_start": "phone camera on", "vision_look": "needs vision mode", "vision_stop": "pairs with vision_start",
+    "vision_set": "needs vision mode", "vision_annotate": "needs vision mode",
     "screen_live_stream": "streams the screen", "screen_live_stop": "pairs with stream",
     "mic_live_start": "microphone on", "mic_live_stop": "pairs with mic_live_start",
     "motion_watch_start": "camera on", "motion_events": "needs motion_watch", "motion_watch_stop": "pairs with start",

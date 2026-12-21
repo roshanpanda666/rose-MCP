@@ -29,7 +29,7 @@ from rose import activity, effects, jarvis, mind, talk, triggers, watch, whatsap
 from rose.common import ToolError, logged  # noqa: E402
 from rose.config import load_config  # noqa: E402
 from rose.tools import (  # noqa: E402
-    agent_browser, apps, bridge, claude_app, marks, browser, clipboard, device, files, forge, freellm, github, input, motion, notify, phone, pointer, power, projects, handoff, dev, memory, phone_actions, phone_cam, phone_control, phone_guard, phone_macros, laptop_macros, routines, undo,
+    agent_browser, apps, bridge, claude_app, marks, browser, clipboard, device, files, forge, freellm, github, input, motion, notify, phone, pointer, power, projects, handoff, dev, memory, phone_actions, phone_cam, phone_control, phone_guard, phone_macros, laptop_macros, routines, undo, vision,
     quick, recorder, screenshot, system, ui, webcam, docker, organize, packages, phone_files, osint, a11y,
 )
 
@@ -56,7 +56,10 @@ INSTRUCTIONS = (
     "PHONE: phone_call/phone_message(contact as said, confirm=true; app='whatsapp'|'sms'); ask if ambiguous; "
     "message = user's words, never empty. Voice note in Rose's voice -> phone_voice_note(contact, text = user's "
     "words, confirm=true). phone_click_text over phone_tap. 'any messages?' -> whatsapp_inbox. "
-    "Phone camera view -> phone_camera_live_stream, phone_camera_live_frame(after=seq), phone_camera_live_stop. "
+    "Phone camera view -> phone_camera_live_stream/_frame(after=seq)/_stop. VISION (AR on the phone camera): "
+    "'open camera'/'vision mode on' -> vision_start; 'off'/'close camera' -> vision_stop; 'brain Claude/Rose', "
+    "'market scan', 'find X' -> vision_set; questions about it -> vision_look(question); brain claude: you "
+    "vision_look then vision_annotate (mark ids). "
     "Selfie -> phone_selfie. Claude usage/limits -> claude_usage (one call).\n"
     "MACROS: a whole phone/laptop task in ONE call -> phone_macro / laptop_macro; prefer them over step-by-step "
     "taps/clicks. Guess the name (message=voice note, text=typed, claude_ask/claude_followup); a wrong name returns "
@@ -355,6 +358,11 @@ def _core_tools() -> list[tuple[Callable, ToolAnnotations]]:
         (osint.place_lookup, OPEN_READ),
         (osint.own_asset_check, OPEN_READ),
         (a11y.a11y_doctor, READ_ONLY),
+        (vision.vision_start, WRITES),
+        (vision.vision_look, WRITES),
+        (vision.vision_annotate, WRITES),
+        (vision.vision_set, WRITES),
+        (vision.vision_stop, WRITES),
     ]
 
 

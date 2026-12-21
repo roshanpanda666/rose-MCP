@@ -545,7 +545,7 @@ def test_voice_profile_is_lean_and_dispatches(monkeypatch):
     monkeypatch.setenv("ROSE_PROFILE", "voice")
     srv = _server()
     names = {t.name for t in asyncio.run(srv.list_tools())}
-    assert {"rose_tools", "rose_tool", "take_screenshot"} <= names and len(names) == 29
+    assert {"rose_tools", "rose_tool", "take_screenshot"} <= names and len(names) == 32  # +3 vision tools (vision mode by voice)
     assert "memory_graph" not in names  # reachable only through rose_tool
     found = server.rose_tools("git status")
     assert "git_status(" in found and "take_screenshot(" not in found  # only tools not already listed

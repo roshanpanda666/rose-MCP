@@ -192,6 +192,31 @@ Baseline from real calls in `~/rose/logs` (2026-12-03 to 12-16): `take_screensho
 - **Local fast commands (`fast_commands`, default only while Jarvis is on):** in the voice face, offline Vosk transcribes the same audio as it streams. Simple commands then run without a model round trip: "open firefox", "focus code", "click Sign in", "press ctrl+l", "type ...", "Jarvis stop". A command runs locally only when it resolves to exactly one thing ROSE can see right now. Anything with words like send, delete, pay, submit, confirm or enter goes to the model. While you're still speaking, a "click X" target is located from partial speech and the preview ring shows early, so the click can go the moment you finish.
 - **Tool list:** `full` is 200 tools (about 15.6k tokens per request), `voice` 25 tools (about 2.1k), `desktop` 134 (about 9.8k). Lean clients should stay on the `voice` profile; it reaches `run_steps` and the Jarvis tools through `rose_tool`.
 
+## Vision mode (AR on the phone camera)
+
+Say **"open camera"** or **"vision mode on"** in a voice chat. ROSE starts the phone camera, opens a full-screen
+live view in Chrome on the phone, and draws on it: boxes, labels, arrows, step numbers and price tags pinned to
+the objects. Labels stay on their objects as the phone moves, and come back when you turn back to something.
+
+- **Brain Rose** (default, any client, token-light): `vision_look(question)` is answered inside the helper by a
+  vision model (Groq `qwen/qwen3.8-27b`, about 1-2 s; Ollama fallback if a vision model is pulled). The caller only
+  gets the short answer. GPT-OSS can't see, so it never gets frames.
+- **Brain Claude**: Claude calls `vision_look` (frame with numbered marks, or `view=crops`), then
+  `vision_annotate` with mark ids or 0-1000 boxes.
+- Switch by voice ("brain Claude" / "brain Rose") or on the dashboard's **Vision** tab (Start/Stop, brain,
+  mode, ask box, status). **"vision off"** / "close camera" stops it.
+- Presets: `look` (box everything), `market` (count, identify, rough resale price per item from sold listings,
+  total; rescans by itself when the table in view changes), `guide` (numbered steps and arrows).
+  `find="watch, wallet"` looks only for those.
+
+How it stays cheap: YOLO-World (open vocabulary, ~50-100 ms a frame on the CPU) re-finds objects a few times a
+second and optical flow moves every box with the scene each frame; the brain is called only when you ask, or
+(brain Rose + market) when the scene changed and settled. Setup: `scripts/install_vision.sh` (sidecar venv in
+`~/.local/share/rose-vision`). Config: `vision_brain`, `vision_currency` (default INR), `vision_model`,
+`vision_quality`. Security: `vision_start` is gated like `phone_camera_live_stream` (approval + fingerprint),
+`vision_look` only works for the caller whose start was approved, `vision_stop` is never gated. The helper
+listens on 127.0.0.1 under a random token; the phone reaches it through `adb reverse`.
+
 ## Security model (prompt injection)
 
 No filter can reliably detect prompt injection. So ROSE assumes some will get through and makes sure it can't do damage without you (`rose/guard.py`):

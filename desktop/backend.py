@@ -1247,6 +1247,38 @@ def jarvis_hotkey_conflicts(combo: str = "") -> dict:
     return {"hotkey": spec, "conflicts": jarvis_hotkey.desktop_conflicts(spec)}
 
 
+# ---------------- vision mode (AR phone camera) ----------------
+
+def vision_status() -> dict:
+    from rose.tools import vision
+    return vision.status()
+
+
+def vision_start(brain: str = "", preset: str = "", find: str = "") -> str:
+    from rose.tools import vision
+    return vision.vision_start(brain=brain, preset=preset, find=find)
+
+
+def vision_stop() -> str:
+    from rose.tools import vision
+    return vision.vision_stop()
+
+
+def vision_set(brain: str = "", preset: str = "", find: str | None = None, clear: bool = False) -> dict:
+    """Switch brain/preset; when vision mode is off, only remembers the brain for the next start."""
+    from rose.tools import vision
+    if not vision.status()["running"]:
+        if brain:
+            update_settings({"vision_brain": vision._pick(brain, vision.BRAINS, "brain")})
+        return vision.status()
+    return vision.vision_set(brain=brain, preset=preset, find=find, clear=clear)
+
+
+def vision_ask(question: str) -> dict:
+    from rose.tools import vision
+    return json.loads(vision.vision_look(question=question, view="none")[0])
+
+
 METHODS = {name: fn for name, fn in globals().items()
            if callable(fn) and not name.startswith("_") and getattr(fn, "__module__", "") == __name__}
 

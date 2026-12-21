@@ -83,6 +83,7 @@ const I = {
   mic: "M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM5 11a7 7 0 0014 0M12 18v3",
   moon: "M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z",
   code: "M8 8l-5 4 5 4M16 8l5 4-5 4",
+  vision: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6zM3 3h4M3 3v4M21 3h-4M21 3v4M3 21h4M3 21v-4M21 21h-4M21 21v-4",
   wheel: "M12 3a9 9 0 100 18 9 9 0 000-18zM12 8a4 4 0 100 8 4 4 0 000-8zM12 3v5M12 16v5M3 12h5M16 12h5",
 };
 const svg = (name) => {
@@ -96,7 +97,7 @@ const svg = (name) => {
 /* ---------------- navigation ---------------- */
 const SECTIONS = [
   ["overview", "Overview"], ["today", "Today"], ["remote", "Remote access"], ["phone", "Phone"], ["laptop", "Laptop"], ["rose", "Rose"],
-  ["wheel", "Menu wheel"], ["automations", "Automations"], ["activity", "Activity & memory"], ["brain", "Brain"], ["bridge", "Bridge"], ["logs", "Logs"],
+  ["wheel", "Menu wheel"], ["automations", "Automations"], ["activity", "Activity & memory"], ["brain", "Brain"], ["vision", "Vision"], ["bridge", "Bridge"], ["logs", "Logs"],
   ["settings", "Settings"],
 ];
 let current = "overview";
@@ -1401,3 +1402,44 @@ go("brain");  // every launch opens on the Brain tab (rose-desktop --section=...
 refresh(true);
 phoneDevices();
 schedule();
+
+/* ---------------- vision mode ---------------- */
+const visionUI = (() => {
+  let shownFind = false;
+  async function poll(force = false) {
+    if (!force && (document.hidden || current !== "vision")) return;
+    let s;
+    try { s = await api("vision_status", {}, { quiet: true, timeout: 8000 }); } catch { return; }
+    const pill = $("visPill");
+    pill.textContent = s.running ? (s.busy ? "Thinking…" : "Live") : "Off";
+    pill.className = "pill " + (s.running ? "ok" : "");
+    $("visStart").disabled = !!s.running; $("visStop").disabled = !s.running;
+    for (const b of $("visBrain").children) b.classList.toggle("on", b.dataset.brain === s.brain);
+    for (const b of $("visPreset").children) { b.classList.toggle("on", s.running && b.dataset.preset === s.preset); b.disabled = !s.running; }
+    if (!shownFind && s.running) { $("visFind").value = (s.find || []).join(", "); shownFind = true; }
+    const rows = [["Brain", s.brain === "claude" ? "Claude (looks + draws through ROSE tools)" : `Rose (${s.used_model || s.model})`],
+      ["Detector", s.running ? (s.detector || "?") : (s.sidecar ? "YOLO-World ready" : "not installed: labels only")]];
+    if (s.running) rows.push(["Tracking", `${s.objects} objects · ${s.labelled} labelled${s.scene_changed ? " · scene changed" : ""}`]);
+    if (s.total) rows.push(["Market total", s.total]);
+    $("visInfo").replaceChildren(...rows.flatMap(([k, v]) => [el("span", { class: "muted" }, k), el("span", null, v)]));
+    $("visSay").textContent = s.caption ? "Rose: " + s.caption : "";
+  }
+  $("visStart").onclick = async (e) => {
+    const brain = [...$("visBrain").children].find((b) => b.classList.contains("on"))?.dataset.brain || "";
+    await act(e.target, "vision_start", { brain, find: $("visFind").value.trim() }, { timeout: 60000 }); shownFind = false; poll(true);
+  };
+  $("visStop").onclick = async (e) => { await act(e.target, "vision_stop"); poll(true); };
+  for (const b of $("visBrain").children) b.onclick = async () => { await act(b, "vision_set", { brain: b.dataset.brain }, { toast: false }); poll(true); };
+  for (const b of $("visPreset").children) b.onclick = async () => { await act(b, "vision_set", { preset: b.dataset.preset }, { toast: false }); poll(true); };
+  $("visFindSave").onclick = async (e) => { await act(e.target, "vision_set", { find: $("visFind").value.trim() }, { toast: false }); poll(true); };
+  const ask = async () => {
+    const q = $("visAsk").value.trim(); if (!q) return;
+    const r = await act($("visAskBtn"), "vision_ask", { question: q }, { toast: false, timeout: 70000 });
+    if (r) { $("visSay").textContent = r.say ? "Rose: " + r.say : "Brain Claude: ask Claude in the voice chat."; $("visAsk").value = ""; }
+  };
+  $("visAskBtn").onclick = ask;
+  $("visAsk").addEventListener("keydown", (e) => { if (e.key === "Enter") ask(); });
+  loaders.vision = () => poll(true);
+  setInterval(poll, 2000);
+  return { poll };
+})();

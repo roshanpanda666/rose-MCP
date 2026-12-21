@@ -525,6 +525,30 @@
         </div>
       </section>
 
+      <!-- VISION -->
+      <section data-section="vision" hidden>
+        <div class="card vision-card">
+          <div class="card-h"><h2>Vision mode</h2><span id="visPill" class="pill">Off</span>
+            <span class="muted small">Phone camera as a live AR view: boxes, labels, arrows and price tags stick to things as you move</span></div>
+          <div class="row vision-btns">
+            <button id="visStart" class="primary">Start</button>
+            <button id="visStop">Stop</button>
+            <div class="grow"></div>
+            <span class="muted small">Brain</span>
+            <div class="seg" id="visBrain"><button data-brain="rose" title="ROSE's own vision model (Groq Qwen) answers, token-light">Rose</button><button data-brain="claude" title="Claude looks (vision_look) and draws (vision_annotate)">Claude</button></div>
+            <span class="muted small">Mode</span>
+            <div class="seg" id="visPreset"><button data-preset="look">Look</button><button data-preset="market">Market scan</button><button data-preset="guide">Guide</button></div>
+          </div>
+          <div class="row"><input id="visFind" placeholder="Look for… (e.g. watch, wallet; empty = everything)" spellcheck="false">
+            <button id="visFindSave" class="small-btn">Set</button></div>
+          <div class="row"><input id="visAsk" placeholder="Ask Rose about what the camera sees (brain Rose)" spellcheck="false">
+            <button id="visAskBtn" class="small-btn">Ask</button></div>
+          <div class="kv" id="visInfo"></div>
+          <p class="muted small" id="visSay"></p>
+          <p class="muted small">By voice: “open camera” / “vision mode on”, “brain Claude” / “brain Rose”, “market scan”, “vision off”.</p>
+        </div>
+      </section>
+
       <!-- BRIDGE -->
       <section data-section="bridge" hidden>
         <div class="card bridge-card">

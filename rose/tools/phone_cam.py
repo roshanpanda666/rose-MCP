@@ -358,12 +358,9 @@ def live_jpeg() -> bytes | None:
         return None
 
 
-def phone_camera_live_stream(camera: Literal["back", "front"] = "back", quality: str = "") -> list:
-    """Watch the phone's back/front camera live ('look through my phone camera', 'see this on my phone').
-    Returns the first frame; phone_camera_live_frame for more. quality: low/medium/high. Torch on when dark.
-    phone_camera_live_stop when done."""
-    from mcp.server.mcpserver import Image
-
+def ensure_stream(camera: str = "back", quality: str = "") -> dict:
+    """Start the live camera helper, or share the running one; returns its session (port, token, camera,
+    quality). phone_camera_live_stream and vision mode both start the camera through here."""
     from rose.tools import phone_guard
 
     if camera not in ("back", "front"):
@@ -409,6 +406,17 @@ def phone_camera_live_stream(camera: Literal["back", "front"] = "back", quality:
             raise ToolError("The phone camera sent no picture.")
         notify_desktop("ROSE phone camera live", f"{camera} camera (stops by itself when nobody watches)",
                        urgency="critical")
+    return st
+
+
+def phone_camera_live_stream(camera: Literal["back", "front"] = "back", quality: str = "") -> list:
+    """Watch the phone's back/front camera live ('look through my phone camera', 'see this on my phone').
+    Returns the first frame; phone_camera_live_frame for more. quality: low/medium/high. Torch on when dark.
+    phone_camera_live_stop when done."""
+    from mcp.server.mcpserver import Image
+
+    st = ensure_stream(camera, quality)
+    quality = st.get("quality", "medium")
     jpeg, seq, at = _get_frame(st)
     _, max_fps, _, _ = QUALITIES[quality]
     info = {"camera": camera, "quality": quality, "fps": max_fps, "seq": seq, "age_s": round(time.time() - at, 2),

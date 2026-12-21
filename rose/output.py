@@ -260,7 +260,7 @@ def add_here(result: Any, line: str) -> Any:
 # previews and are not touched here.
 PHOTO_TOOLS = {"phone_photo", "phone_selfie", "webcam_capture", "phone_lost_mode", "motion_events",
                "phone_get_files"}
-FRAME_TOOLS = {"phone_camera_live_stream", "phone_camera_live_frame", "webcam_live_frame"}
+FRAME_TOOLS = {"phone_camera_live_stream", "phone_camera_live_frame", "webcam_live_frame", "vision_look"}
 
 
 def full_images(client: str | None = None) -> bool:

@@ -86,10 +86,11 @@ STREAM_TICKET_MAX = 30 * 60  # a live view approved once can't outlive this (or 
 NOTIFY_COALESCE = 10.0
 
 DEFAULT_FRESH = ["phone_call", "phone_message", "phone_voice_note", "phone_call_control", "webcam_capture", "webcam_live_stream",
-                 "phone_photo", "phone_selfie", "phone_mic_record", "mic_live_start", "phone_camera_live_stream"]
+                 "phone_photo", "phone_selfie", "phone_mic_record", "mic_live_start", "phone_camera_live_stream",
+                 "vision_start"]
 # Never gated: reading an approval's status, and switching a live feed OFF (only ever reduces access).
 ALWAYS_ALLOWED = {"check_approval", "webcam_live_stop", "screen_live_stop", "mic_live_stop", "jarvis_stop",
-                  "phone_camera_live_stop"}
+                  "phone_camera_live_stop", "vision_stop"}
 # Read tier: read-only tools (list, read, status, search) run without a fingerprint, as long as the phone isn't
 # locked and lost-phone mode is off. These reads stay gated even so: they capture the screen, clipboard or camera,
 # or send text to outside services (OPEN_WORLD_READS, ALWAYS_APPROVE and the fresh tools are added at call time).
@@ -97,9 +98,9 @@ GATED_READS = {"clipboard_read", "clipboard_history", "find_on_screen", "screen_
                "screen_ocr", "take_screenshot", "phone_screenshot", "phone_ui_list", "whatsapp_autoreply",
                "jarvis_look"}
 STREAM_OF_FRAME = {"webcam_live_frame": "webcam_live_stream", "screen_frame": "screen_live_stream",
-                   "phone_camera_live_frame": "phone_camera_live_stream"}
+                   "phone_camera_live_frame": "phone_camera_live_stream", "vision_look": "vision_start"}
 STREAM_OF_STOP = {"webcam_live_stop": "webcam_live_stream", "screen_live_stop": "screen_live_stream",
-                  "phone_camera_live_stop": "phone_camera_live_stream"}
+                  "phone_camera_live_stop": "phone_camera_live_stream", "vision_stop": "vision_start"}
 LIVE_FRAMES = set(STREAM_OF_FRAME)
 
 # Covered by a running Jarvis session (one start = one approval): reading its in-memory cache. Clicks, typing

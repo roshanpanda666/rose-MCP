@@ -319,3 +319,7 @@ input.hue.auto { opacity: .35; }
 .jarvis-card .jarvis-hk input { flex: 1; min-width: 0; font-family: var(--mono, monospace); }
 .jarvis-card #jarvisHotkeyNote { margin-top: 6px; min-height: 1em; }
 .jarvis-card #jarvisHotkeyNote.warn { color: var(--warn); }
+/* vision mode tab */
+.vision-card .row { margin-top: 10px; gap: 8px; align-items: center; flex-wrap: wrap; }
+.vision-card .row input { flex: 1; min-width: 200px; }
+.vision-card .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin-top: 14px; font-size: 13px; }
