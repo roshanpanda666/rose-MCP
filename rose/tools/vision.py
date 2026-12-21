@@ -129,34 +129,59 @@ def vision_start(brain: str = "", preset: str = "", find: str = "", camera: Lite
         _req("api/config", {"brain": brain, "preset": preset, "find": find})
         _open_on_phone(st["url"])
         return f"Vision mode already on (brain {brain}, {preset}); live view reopened on the phone."
-    cam = phone_cam.ensure_stream(camera, str(cfg.get("vision_quality") or "medium"))
+    source = str(cfg.get("vision_source") or "browser")
     token = secrets.token_urlsafe(18)
     url = f"http://127.0.0.1:{PORT}/{token}/"
-    st = {"port": PORT, "token": token, "url": url, "started": time.time(), "camera": camera}
+    st = {"port": PORT, "token": token, "url": url, "started": time.time(), "camera": camera, "source": source}
+    if source == "relay":  # fallback: scrcpy camera on the laptop, relayed back to the page
+        cam = phone_cam.ensure_stream(camera, str(cfg.get("vision_quality") or "medium"))
+        cam_args = ["--cam-port", str(cam["port"]), "--cam-token", cam["token"],
+                    "--rotate", str(int(cfg.get("vision_rotate") or 0))]
+    else:  # the page uses the phone's own camera: the scrcpy camera must let go of it
+        if phone_cam._active():
+            phone_cam.phone_camera_live_stop()
+        cam_args = []
     _save(st)
     env = [f"--setenv={k}={os.environ[k]}" for k in ("PATH", "HOME") if os.environ.get(k)]
     run(["systemd-run", "--user", "--collect", f"--unit={UNIT}", "--property=KillSignal=SIGINT",
          "--property=RuntimeMaxSec=1830", "--nice=5", *env,
-         _sidecar_python(), "-I", str(HELPER), "--token", token, "--port", str(PORT),
-         "--cam-port", str(cam["port"]), "--cam-token", cam["token"], "--brain", brain, "--preset", preset,
+         _sidecar_python(), "-I", str(HELPER), "--token", token, "--port", str(PORT), *cam_args,
+         "--brain", brain, "--preset", preset,
          "--find", find[:300], "--currency", str(cfg.get("vision_currency") or "INR"),
          "--model", str(cfg.get("vision_model") or ""), "--env-file", _backend_env(),
          "--models", str(SIDECAR / "models"), "--rose-python", sys.executable])
     deadline = time.monotonic() + START_TIMEOUT
+    up = False
     while time.monotonic() < deadline:
         if not _active():
             STATE.unlink(missing_ok=True)
             raise ToolError("Vision mode didn't start. `journalctl --user -u rose-vision` has details.")
         try:
-            if _req("api/state", timeout=2).get("status") == "live":
+            state = _req("api/state", timeout=2)
+            up = True
+            if source != "relay" or state.get("status") == "live":
                 break
         except ToolError:
             pass
-        time.sleep(0.4)
-    else:
+        time.sleep(0.3)
+    if not up:
         _stop_unit()
-        raise ToolError("Vision mode started but the camera sent no picture.")
+        raise ToolError("Vision mode started but didn't answer.")
     _open_on_phone(url)
+    if source != "relay":  # wait for the page's first frame (Chrome asks for the camera once)
+        live = False
+        for _ in range(40):
+            try:
+                live = _req("api/state", timeout=2).get("status") == "live"
+            except ToolError:
+                pass
+            if live:
+                break
+            time.sleep(0.25)
+        if not live:
+            notify_desktop("ROSE vision mode on", "tap Allow for the camera in Chrome on the phone", urgency="critical")
+            return (f"Vision mode on (brain {brain}, {preset}), but the camera isn't streaming yet: the user may "
+                    "need to tap Allow for the camera in Chrome on the phone (asked once).")
     notify_desktop("ROSE vision mode on", f"phone {camera} camera, brain {brain}", urgency="critical")
     tip = ("Ask what it sees with vision_look; draw with vision_annotate." if brain == "claude"
            else "vision_look(question) answers and draws on the view.")

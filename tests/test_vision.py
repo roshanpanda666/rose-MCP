@@ -313,7 +313,7 @@ def test_http_annotate_config_state_and_stop(served):
 def test_page_is_self_contained():
     page = vh.PAGE.read_text()
     assert "http://" not in page.replace("http://www.w3.org", "") and "https://" not in page  # nothing external
-    for needle in ("live.mjpg", "EventSource(\"events\")", "post(\"config\"", "wakeLock"):
+    for needle in ("live.mjpg", "EventSource(\"events\")", "post(\"config\"", "wakeLock", "getUserMedia", "api/frame-in"):
         assert needle in page
 
 
@@ -421,10 +421,14 @@ def test_stop_when_off_is_harmless(monkeypatch):
     assert vision.vision_stop() == "Vision mode wasn't on."
 
 
-def test_start_launches_helper_and_opens_chrome(monkeypatch, tmp_path):
+def _start_env(monkeypatch, tmp_path, source="browser"):
     from rose.tools import phone, phone_cam, phone_control
     monkeypatch.setattr(vision, "STATE", tmp_path / "s.json")
-    monkeypatch.setattr(phone_cam, "ensure_stream", lambda cam, q: {"port": 8799, "token": "camtok"})
+    monkeypatch.setattr(vision, "load_config", lambda: {"vision_source": source, "vision_rotate": 90})
+    cam = {"stopped": 0}
+    monkeypatch.setattr(phone_cam, "ensure_stream", lambda c, q: {"port": 8799, "token": "camtok"})
+    monkeypatch.setattr(phone_cam, "_active", lambda: True)
+    monkeypatch.setattr(phone_cam, "phone_camera_live_stop", lambda: cam.update(stopped=cam["stopped"] + 1))
     active = [False]
     monkeypatch.setattr(vision, "_active", lambda: active[0])
     ran, adb, am = [], [], []
@@ -437,17 +441,76 @@ def test_start_launches_helper_and_opens_chrome(monkeypatch, tmp_path):
     monkeypatch.setattr(phone, "_adb", lambda *a, **k: adb.append(a) or "")
     monkeypatch.setattr(phone_control, "_run", lambda *a: am.append(a) or "")
     monkeypatch.setattr(vision, "notify_desktop", lambda *a, **k: None)
+    return ran, adb, am, cam
+
+
+def test_start_uses_the_phones_own_camera_in_chrome(monkeypatch, tmp_path):
+    ran, adb, am, cam = _start_env(monkeypatch, tmp_path)
     msg = vision.vision_start(brain="claude", preset="market", find="watch")
     cmd = ran[0]
     assert cmd[0] == "systemd-run" and "--unit=rose-vision" in cmd and str(vision.HELPER) in cmd
-    assert cmd[cmd.index("--brain") + 1] == "claude" and cmd[cmd.index("--cam-token") + 1] == "camtok"
-    assert cmd[cmd.index("--find") + 1] == "watch"
+    assert cmd[cmd.index("--brain") + 1] == "claude" and cmd[cmd.index("--find") + 1] == "watch"
+    assert "--cam-token" not in cmd and cam["stopped"] == 1  # scrcpy lets go of the camera for Chrome
     assert ("reverse", "tcp:8797", "tcp:8797") in adb
     url = am[0][am[0].index("-d") + 1]
     st = json.loads((tmp_path / "s.json").read_text())
     assert url == f"http://127.0.0.1:8797/{st['token']}/" and len(st["token"]) > 20
     assert (tmp_path / "s.json").stat().st_mode & 0o077 == 0
     assert "brain claude" in msg and "market" in msg
+
+
+def test_start_relay_fallback_rotates(monkeypatch, tmp_path):
+    ran, _, _, cam = _start_env(monkeypatch, tmp_path, source="relay")
+    vision.vision_start()
+    cmd = ran[0]
+    assert cmd[cmd.index("--cam-token") + 1] == "camtok" and cmd[cmd.index("--rotate") + 1] == "90"
+    assert cam["stopped"] == 0
+
+
+def test_start_says_when_chrome_waits_for_camera_permission(monkeypatch, tmp_path):
+    _start_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(vision, "_req", lambda path, body=None, **k: {"status": "starting"})
+    monkeypatch.setattr(vision.time, "sleep", lambda s: None)
+    assert "tap Allow" in vision.vision_start()
+
+
+def test_frame_upload_endpoint(served):
+    v, base = served
+    req = urllib.request.Request(base + "/TOK/api/frame-in", b"\xff\xd8\xff\xe0fake\xff\xd9",
+                                 {"Content-Type": "image/jpeg", "X-T": "1000.5"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.status == 204
+    assert v.status == "live" and v.in_seq == 1 and v.world.at == 1000.5
+    bad = urllib.request.Request(base + "/TOK/api/frame-in", b"GIF89a", {"Content-Type": "image/jpeg"})
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(bad, timeout=5)
+    with pytest.raises(urllib.error.HTTPError):  # wrong token
+        urllib.request.urlopen(urllib.request.Request(base + "/X/api/frame-in", b"\xff\xd8", {}), timeout=5)
+
+
+def test_upload_velocity_uses_the_phone_clock():
+    v = _vision()
+    v.frame_in(b"\xff\xd8a", 100.0)
+    v.frame_in(b"\xff\xd8b", 100.1)
+    assert v.in_prev_at == 100.1 and v.in_seq == 2
+
+
+def test_tap_asks_about_that_object():
+    v = _vision()
+    v.world.detections([([0.1, 0.1, 0.3, 0.3], "router", 0.6)], seq=1)
+    oid = next(iter(v.world.objs))
+    v.brain = FakeBrain({"say": "That's your Wi-Fi router."})
+    v.ask("", focus=oid)
+    assert f"tapped object {oid}, a router" in v.brain.calls[0][1]
+
+
+def test_tap_with_brain_claude_only_highlights(served):
+    v, base = served
+    v.brain_name = "claude"
+    v.world.detections([([0.1, 0.1, 0.3, 0.3], "plug", 0.6)], seq=1)
+    oid = next(iter(v.world.objs))
+    assert _post(base + "/TOK/api/ask", {"focus": oid}) == {"say": "", "brain": "claude"}
+    assert v.world.objs[oid].ann["kind"] == "highlight"
 
 
 def test_instructions_mention_vision_and_fit():

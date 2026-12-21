@@ -10,7 +10,8 @@
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #fff;
     font: 500 15px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; touch-action: manipulation; }
-  #v { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #v, #r { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #r { display: none; }
   #c { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .glass { background: var(--glass); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4);
     border: 1px solid var(--line); border-radius: 999px; }
@@ -31,7 +32,19 @@
     box-shadow: 0 0 24px rgba(61, 220, 132, .18); }
   #det { position: fixed; top: calc(env(safe-area-inset-top) + 62px); left: 12px; z-index: 3; padding: 6px 11px;
     font-size: 11px; opacity: .75; }
-  #cap { position: fixed; left: 14px; right: 14px; bottom: calc(env(safe-area-inset-bottom) + 18px); z-index: 3;
+  #dock { position: fixed; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + 16px); z-index: 3; display: flex;
+    justify-content: center; align-items: center; gap: 22px; }
+  .round { width: 54px; height: 54px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    font-size: 22px; cursor: pointer; user-select: none; transition: transform .12s; }
+  .round:active { transform: scale(.9); }
+  .round.on { background: rgba(255, 212, 59, .35); border-color: #ffd43b; }
+  #shoot { width: 74px; height: 74px; font-size: 13px; font-weight: 800; letter-spacing: .08em;
+    border: 3px solid var(--rose); box-shadow: 0 0 28px rgba(255, 92, 138, .45); }
+  #shoot.busy { animation: pulse 1s ease-in-out infinite; }
+  #perm { position: fixed; inset: 0; z-index: 6; display: none; align-items: center; justify-content: center; flex-direction: column;
+    gap: 14px; background: #000; text-align: center; padding: 30px; font-size: 17px; }
+  #perm button { font: 700 17px system-ui; padding: 14px 26px; border-radius: 999px; border: 0; background: var(--rose); color: #000; }
+  #cap { position: fixed; left: 14px; right: 14px; bottom: calc(env(safe-area-inset-bottom) + 104px); z-index: 3;
     border-radius: 20px; padding: 14px 16px; font-size: 17px; line-height: 1.35; display: none;
     box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
   #cap::before { content: "ROSE"; display: block; font-size: 10px; letter-spacing: .18em; color: var(--rose);
@@ -48,7 +61,8 @@
 </style>
 </head>
 <body>
-<img id="v" alt="">
+<video id="v" autoplay playsinline muted></video>
+<img id="r" alt="">
 <canvas id="c"></canvas>
 <div id="scan"></div>
 <div id="bar">
@@ -61,16 +75,25 @@
 <div id="det" class="glass">starting…</div>
 <div id="total" class="glass"></div>
 <div id="cap" class="glass"></div>
-<div id="hint" class="glass">Tap for full screen</div>
+<div id="hint" class="glass">Tap a thing to ask what it is</div>
+<div id="dock">
+  <div id="torch" class="glass round" title="Torch">🔦</div>
+  <div id="shoot" class="glass round" title="Ask Rose about what's in view">SCAN</div>
+  <div id="flip" class="glass round" title="Switch camera">⟲</div>
+</div>
+<div id="perm"><div>ROSE Vision needs the camera.</div><button id="permBtn">Allow camera</button>
+  <small style="opacity:.7">Chrome asks once. Video stays on the phone; only small frames go to your laptop.</small></div>
 <div id="off"><div>Vision off</div><small>Say "vision mode on" to start again</small></div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const img = $("v"), cv = $("c"), ctx = cv.getContext("2d");
+const vid = $("v"), relayImg = $("r"), cv = $("c"), ctx = cv.getContext("2d");
+let img = vid;   // what is on screen: the phone's own camera, or the relayed picture (fallback)
 const PRESETS = ["look", "market", "guide"];
 let S = null, recvAt = 0, W = 0, H = 0, DPR = 1;
 const disp = new Map();   // id -> {b:[4], a: alpha, born, ann, cls, gone}
 let lastCap = "", off = false;
+const UPLOAD = 640, HI = 1280, MIN_GAP = 62;   // ~16 fps of small frames to the laptop
 
 function size() {
   DPR = Math.min(2, window.devicePixelRatio || 1);
@@ -80,22 +103,109 @@ function size() {
 }
 addEventListener("resize", size); size();
 
-// camera: the helper relays the phone camera as MJPEG
-function startVideo() { img.src = "live.mjpg?t=" + Date.now(); }
-img.onerror = () => { if (!off) setTimeout(startVideo, 800); };
-startVideo();
+// ---------- camera: the phone's own, in this page ----------
+let stream = null, facing = "environment", torchOn = false;
+async function openCamera() {
+  if (stream) for (const t of stream.getTracks()) t.stop();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+      facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } });
+  } catch (e) {
+    if (S && S.relay) return useRelay();
+    $("perm").style.display = "flex";
+    return;
+  }
+  $("perm").style.display = "none";
+  vid.srcObject = stream; img = vid;
+  try { await vid.play(); } catch (_) {}
+  const caps = stream.getVideoTracks()[0].getCapabilities?.() || {};
+  $("torch").style.display = caps.torch ? "flex" : "none";
+  torchOn = false; $("torch").classList.remove("on");
+  pump();
+}
+function useRelay() {   // fallback: the laptop relays the scrcpy camera
+  vid.style.display = "none"; relayImg.style.display = "block"; img = relayImg;
+  $("torch").style.display = "none"; $("flip").style.display = "none";
+  const go = () => { relayImg.src = "live.mjpg?t=" + Date.now(); };
+  relayImg.onerror = () => { if (!off) setTimeout(go, 800); };
+  go();
+}
+$("permBtn").onclick = openCamera;
+$("flip").onclick = () => { facing = facing === "environment" ? "user" : "environment"; openCamera(); };
+$("torch").onclick = async () => {
+  const t = stream && stream.getVideoTracks()[0]; if (!t) return;
+  torchOn = !torchOn;
+  try { await t.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch (_) { torchOn = false; }
+  $("torch").classList.toggle("on", torchOn);
+};
 
-// full screen + keep the screen on
+// small frames to the laptop, one at a time (self-pacing: a slow link just sends fewer)
+const grab = document.createElement("canvas"), gctx = grab.getContext("2d");
+let pumping = false, hiSent = false;
+async function pump() {
+  if (pumping) return; pumping = true;
+  while (!off && img === vid && vid.srcObject) {
+    const t0 = performance.now();
+    if (!vid.videoWidth || document.hidden) { await sleep(150); continue; }
+    const hi = !!(S && S.hi) && !hiSent;
+    const side = hi ? HI : UPLOAD, k = Math.min(1, side / Math.max(vid.videoWidth, vid.videoHeight));
+    grab.width = Math.round(vid.videoWidth * k); grab.height = Math.round(vid.videoHeight * k);
+    gctx.drawImage(vid, 0, 0, grab.width, grab.height);
+    const at = (performance.timeOrigin + t0) / 1000;   // capture time; the overlay catches up from it
+    const blob = await new Promise((r) => grab.toBlob(r, "image/jpeg", hi ? 0.85 : 0.6));
+    try {
+      await fetch("api/frame-in", { method: "POST", body: blob, headers: { "Content-Type": "image/jpeg", "X-T": at.toFixed(3), "X-Hi": hi ? "1" : "0" } });
+      if (hi) hiSent = true;
+    } catch (_) { await sleep(500); }
+    if (!(S && S.hi)) hiSent = false;
+    const left = MIN_GAP - (performance.now() - t0);
+    if (left > 0) await sleep(left);
+  }
+  pumping = false;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// full screen + keep the screen on; tap an object to ask about it
+let fsDone = false;
 document.body.addEventListener("click", async (e) => {
-  if (e.target.closest("#bar")) return;
-  try { await document.documentElement.requestFullscreen({ navigationUI: "hide" }); } catch (_) {}
+  if (e.target.closest("#bar, #dock, #perm")) return;
+  if (!fsDone) { fsDone = true; try { await document.documentElement.requestFullscreen({ navigationUI: "hide" }); } catch (_) {} }
   $("hint").style.opacity = 0;
+  const hit = pick(e.clientX, e.clientY);
+  if (hit != null) ask("", hit);
 });
-setTimeout(() => ($("hint").style.opacity = 0), 4000);
+setTimeout(() => ($("hint").style.opacity = 0), 5000);
 let lock = null;
 async function wake() { try { lock = await navigator.wakeLock.request("screen"); } catch (_) {} }
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && wake());
 wake();
+
+function pick(x, y) {   // the smallest tracked box under the finger
+  if (!S) return null;
+  const V = view(); let best = null, area = Infinity;
+  for (const [id, d] of disp) {
+    if (d.gone) continue;
+    const x0 = V.ox + d.b[0] * V.iw * V.s, y0 = V.oy + d.b[1] * V.ih * V.s, x1 = V.ox + d.b[2] * V.iw * V.s, y1 = V.oy + d.b[3] * V.ih * V.s;
+    const pad = 14;
+    if (x >= x0 - pad && x <= x1 + pad && y >= y0 - pad && y <= y1 + pad && (x1 - x0) * (y1 - y0) < area) { best = id; area = (x1 - x0) * (y1 - y0); }
+  }
+  return best;
+}
+let asking = false;
+async function ask(question, focus) {
+  if (asking) return; asking = true; $("shoot").classList.add("busy");
+  if (focus != null) { const d = disp.get(focus); if (d) d.tap = performance.now(); }
+  try {
+    const r = await fetch("api/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(focus != null ? { question, focus } : { question }) });
+    const j = await r.json();
+    if (!j.say && j.brain === "claude") typeCap("Brain is Claude: ask Claude in your voice chat.");
+    if (j.say && "speechSynthesis" in window && !voiceChat) { const u = new SpeechSynthesisUtterance(j.say); speechSynthesis.cancel(); speechSynthesis.speak(u); }
+  } catch (_) {}
+  asking = false; $("shoot").classList.remove("busy");
+}
+const voiceChat = new URLSearchParams(location.search).has("quiet");
+$("shoot").onclick = () => ask(S && S.preset === "market" ? "Price everything you see and give me the total." : "What am I looking at?");
 
 async function post(path, body) {
   try { await fetch("api/" + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }); }
@@ -109,10 +219,14 @@ $("close").onclick = () => post("stop");
 function connect() {
   const es = new EventSource("events");
   es.onmessage = (e) => { S = JSON.parse(e.data); recvAt = performance.now(); hud(); };
-  es.addEventListener("off", () => { off = true; es.close(); $("off").style.display = "flex"; img.removeAttribute("src"); });
+  es.addEventListener("off", () => {
+    off = true; es.close(); $("off").style.display = "flex"; relayImg.removeAttribute("src");
+    if (stream) for (const t of stream.getTracks()) t.stop();
+  });
   es.onerror = () => { $("det").textContent = "reconnecting…"; };
 }
 connect();
+openCamera();
 
 function hud() {
   $("brain").innerHTML = "brain <b>" + (S.brain === "claude" ? "Claude" : "Rose") + "</b>";
@@ -136,7 +250,7 @@ function typeCap(text) {
 
 // ---------- drawing ----------
 function view() {  // object-fit: cover mapping from 0-1 image coords to screen
-  const iw = img.naturalWidth || (S && S.w) || 16, ih = img.naturalHeight || (S && S.h) || 9;
+  const iw = img.videoWidth || img.naturalWidth || (S && S.w) || 16, ih = img.videoHeight || img.naturalHeight || (S && S.h) || 9;
   const s = Math.max(W / iw, H / ih);
   return { s, ox: (W - iw * s) / 2, oy: (H - ih * s) / 2, iw, ih };
 }
@@ -232,7 +346,9 @@ function frame(t) {
   ctx.clearRect(0, 0, W, H);
   if (!S || off) return;
   const V = view();
-  const ahead = Math.min(0.25, (t - recvAt) / 1000);   // glide with each object's velocity between updates
+  // glide with each object's velocity: from the moment that frame was captured on the phone to now
+  const ahead = img === vid && S.at ? Math.max(0, Math.min(0.35, (performance.timeOrigin + t) / 1000 - S.at))
+    : Math.min(0.25, (t - recvAt) / 1000);
   const live = new Set();
   for (const o of S.objs) {
     live.add(o.id);
@@ -256,6 +372,7 @@ function frame(t) {
     if (d.ann || d.src === "point") continue;
     const [x0, y0, x1, y1] = px(d.b);
     brackets(x0, y0, x1, y1, 16, 2, "#ffffff", d.a * (anyLabel ? 0.28 : 0.55));
+    if (d.tap && t - d.tap < 900) ripple((x0 + x1) / 2, (y0 + y1) / 2, "#ff5c8a", 1 - (t - d.tap) / 900, t);
     if (!anyLabel && d.cls && x1 - x0 > 70) {
       ctx.save(); ctx.globalAlpha = d.a * 0.8; ctx.font = "600 11px system-ui"; ctx.fillStyle = "#fff";
       ctx.shadowColor = "#000"; ctx.shadowBlur = 4; ctx.fillText(d.cls, x0 + 4, y0 + 14); ctx.restore();
@@ -274,7 +391,8 @@ function frame(t) {
     if (A.kind === "point") { ripple(cx, cy, color, al, t); ctx.restore(); if (A.label) card(cx, cy - 20, A.label, A.note, color, al, placed); continue; }
     if (A.kind === "highlight") {
       const p = 0.5 + 0.5 * Math.sin(t / 260);
-      ctx.globalAlpha = al * (0.12 + 0.1 * p); ctx.fillStyle = color; rr(x0, y0, x1 - x0, y1 - y0, 14); ctx.fill();
+      const big = Math.min(1, ((x1 - x0) * (y1 - y0)) / (W * H) * 2);   // huge things: outline only, no pink wash
+      ctx.globalAlpha = al * (0.12 + 0.1 * p) * (1 - big); ctx.fillStyle = color; rr(x0, y0, x1 - x0, y1 - y0, 14); ctx.fill();
       ctx.globalAlpha = al; ctx.shadowColor = color; ctx.shadowBlur = 18 + 14 * p; ctx.lineWidth = 3.5; ctx.strokeStyle = color; ctx.stroke();
     } else if (A.kind === "tag" || A.kind === "pin") {
       ctx.globalAlpha = al * 0.9; brackets(x0, y0, x1, y1, 22, 3, color, al);

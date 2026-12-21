@@ -2,7 +2,12 @@
 (~/.local/share/rose-vision/venv: numpy, OpenCV, Ultralytics YOLO-World), never inside ROSE, and imports nothing
 from ROSE. rose/tools/vision.py starts it as the transient user service rose-vision.
 
-Pipeline, per camera frame (the phone camera helper, rose-phonecam, serves the newest JPEG on 127.0.0.1):
+Camera: by default the live-view page uses the phone's own camera in Chrome (getUserMedia): the video stays on
+the phone at full frame rate and the right way up, and the page uploads small frames (640 px, ~15 fps) to
+/api/frame-in for tracking, stamped with the phone's clock so the overlay can make up for the delay. Fallback
+(--cam-token): frames come from the scrcpy camera helper (rose-phonecam) and are relayed back as MJPEG.
+
+Pipeline, per camera frame:
 
   frame -> optical flow (Lucas-Kanade) moves every tracked object with the scene, every frame, ~5 ms
         -> the detector thread (YOLO-World, open vocabulary, ~50 ms at 480 px on this CPU) re-finds objects a few
@@ -59,6 +64,9 @@ DROP_ANNOTATED_AFTER = 8  # a labelled one the flow still tracks stays this long
 OFFSCREEN_KEEP = 20       # a labelled object that left the frame keeps moving with the scene this long, so its
                           # label is back when the phone turns back to it
 AUTO_MIN_GAP = 5          # brain rose, market: at most one automatic scan per this many seconds
+HI_WAIT = 1.5             # how long a brain waits for the page's full-size snapshot
+HI_FRESH = 4              # a full-size snapshot this old is still used for the brain
+MAX_UPLOAD = 4_000_000    # bytes per uploaded frame
 SCENE_DIFF = 16           # mean absolute difference of 32x18 thumbnails that counts as a new scene
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODELS = ["qwen/qwen3.8-27b", "qwen/qwen3.6-27b"]
@@ -626,6 +634,13 @@ class Vision:
         self.last_scan = 0.0
         self.scan_thumb = None
         self.viewers = 0
+        self.frame_lock = threading.Lock()
+        self.in_seq = 0
+        self.in_prev_at = 0.0
+        self.want_hi = False
+        self.hi_bgr = None
+        self.hi_at = 0.0
+        self.relay = bool(a.cam_token)
         self.last_use = time.monotonic()
         self.started = time.monotonic()
         self.brain = Brain(a.env_file, a.model)
@@ -665,10 +680,25 @@ class Vision:
             self.frame(jpeg, seq, at, at - prev_t if prev_t else 0.0)
             prev_t = at
 
-    def frame(self, jpeg: bytes, seq: int, at: float, dt: float) -> None:
+    def frame_in(self, jpeg: bytes, at: float, hi: bool = False) -> None:
+        """One frame uploaded by the page (the phone's own camera). at: capture time on the phone's clock."""
+        with self.frame_lock:
+            self.in_seq += 1
+            dt = at - self.in_prev_at if self.in_prev_at and 0 < at - self.in_prev_at < 2 else 0.0
+            self.in_prev_at = at
+            self.frame(jpeg, self.in_seq, at, dt, hi=hi)
+
+    def frame(self, jpeg: bytes, seq: int, at: float, dt: float, hi: bool = False) -> None:
         bgr = None
         if self.cv2 is not None:
             bgr = self.cv2.imdecode(self.np.frombuffer(jpeg, self.np.uint8), self.cv2.IMREAD_COLOR)
+            rot = {90: self.cv2.ROTATE_90_CLOCKWISE, 180: self.cv2.ROTATE_180,
+                   270: self.cv2.ROTATE_90_COUNTERCLOCKWISE}.get(int(getattr(self.a, "rotate", 0) or 0))
+            if bgr is not None and rot is not None:  # relay mode: the scrcpy camera sends sensor orientation
+                bgr = self.cv2.rotate(bgr, rot)
+                jpeg = self.cv2.imencode(".jpg", bgr, [self.cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+            if bgr is not None and hi:
+                self.hi_bgr, self.hi_at, self.want_hi = bgr, time.monotonic(), False
         if bgr is not None:
             h, w = bgr.shape[:2]
             self.world.size = (w, h)
@@ -751,8 +781,11 @@ class Vision:
     # --- pictures for brains ---
     def marked(self, side: int = 1024, crops: bool = False) -> tuple[bytes, list[dict]]:
         """(JPEG, objects) — the newest frame with numbered marks, or a numbered crop grid."""
+        self._hires()
         with self.cond:
             bgr, jpeg = self.bgr, self.jpeg
+        if self.hi_bgr is not None and time.monotonic() - self.hi_at < HI_FRESH:
+            bgr = self.hi_bgr  # the page's full-size snapshot: sharper for the brain (same framing, ~1 s old)
         objs = self.world.snapshot(brains=True)["objs"]
         if bgr is None:
             return jpeg, objs
@@ -773,6 +806,16 @@ class Vision:
         if scale < 1:
             img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
         return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes(), objs
+
+    def _hires(self) -> None:
+        """Ask the page for one full-size frame (browser camera only) and wait briefly for it."""
+        if self.relay or self.viewers == 0:
+            return
+        self.want_hi = True
+        deadline = time.monotonic() + HI_WAIT
+        while self.want_hi and time.monotonic() < deadline and not self.ended:
+            time.sleep(0.05)
+        self.want_hi = False
 
     def _grid(self, img, objs: list[dict], cell: int = 256, cols: int = 4) -> bytes:
         cv2, np = self.cv2, self.np
@@ -803,8 +846,13 @@ class Vision:
         return cv2.imencode(".jpg", np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 82])[1].tobytes()
 
     # --- brain rose ---
-    def ask(self, question: str) -> dict:
+    def ask(self, question: str, focus: int | None = None) -> dict:
         self.last_use = time.monotonic()
+        if focus is not None and focus in self.world.objs:  # the user tapped an object on the live view
+            o = self.world.objs[focus]
+            question = (question or "What is this?") + (f" (The user tapped object {focus}"
+                                                        f"{', a ' + o.cls if o.cls else ''}: answer about it and "
+                                                        f"label it.)")
         if self.preset == "market" and (not question or re.search(r"\b(price|worth|cost|total|how much|scan|"
                                                                    r"value|sell)\b", question, re.I)):
             return self.market()
@@ -936,7 +984,7 @@ class Vision:
     # --- state ---
     def state(self, brains: bool = False) -> dict:
         s = self.world.snapshot(brains)
-        s.update(brain=self.brain_name, preset=self.preset, find=self.find, status=self.status, busy=self.busy,
+        s.update(relay=self.relay, hi=self.want_hi, brain=self.brain_name, preset=self.preset, find=self.find, status=self.status, busy=self.busy,
                  detector=self.det_status, total=self.total, scene_changed=self.scene_changed,
                  currency=self.currency, model=self.brain.last_model)
         if not brains:
@@ -1021,6 +1069,21 @@ def handler(v: Vision, token: str):
         def do_POST(self):  # noqa: N802
             path = self.path.partition("?")[0]
             n = int(self.headers.get("Content-Length") or 0)
+            if path == f"/{token}/api/frame-in":
+                if not 0 < n <= MAX_UPLOAD:
+                    return self._json({"error": "bad frame"}, 400)
+                jpeg = self.rfile.read(n)
+                try:
+                    at = float(self.headers.get("X-T") or 0) or time.time()
+                except ValueError:
+                    at = time.time()
+                if jpeg[:2] != b"\xff\xd8":
+                    return self._json({"error": "not a JPEG"}, 400)
+                v.frame_in(jpeg, at, hi=self.headers.get("X-Hi") == "1")
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return None
             try:
                 body = json.loads(self.rfile.read(min(n, 200_000)) or b"{}") if n else {}
             except ValueError:
@@ -1038,9 +1101,16 @@ def handler(v: Vision, token: str):
             if path == f"/{token}/api/config":
                 return self._json(v.configure(body))
             if path == f"/{token}/api/ask":
+                focus = body.get("focus")
+                focus = int(focus) if isinstance(focus, (int, float)) and not isinstance(focus, bool) else None
+                if focus is not None and v.brain_name != "rose":  # brain Claude: show the tap, Claude answers
+                    o = v.world.objs.get(focus)
+                    if o is not None:
+                        v.world.annotate([{"id": focus, "label": o.cls or "this?", "kind": "highlight"}], clear=False)
+                    return self._json({"say": "", "brain": v.brain_name})
                 if v.brain_name != "rose" and not body.get("force"):
                     return self._json({"say": "", "brain": v.brain_name})
-                return self._json(v.ask(str(body.get("question") or "")[:500]))
+                return self._json(v.ask(str(body.get("question") or "")[:500], focus))
             if path == f"/{token}/api/stop":
                 v.stop()
                 return self._json({"stopped": True})
@@ -1073,6 +1143,7 @@ def handler(v: Vision, token: str):
                 self.close_connection = True
 
         def _events(self):
+            v.viewers += 1
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -1091,6 +1162,8 @@ def handler(v: Vision, token: str):
             except OSError:
                 pass
             finally:
+                v.viewers -= 1
+                v.last_use = time.monotonic()
                 self.close_connection = True
 
     return H
@@ -1101,7 +1174,7 @@ def serve(a) -> int:
     httpd = ThreadingHTTPServer(("127.0.0.1", a.port), handler(v, a.token))
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    for fn in (v.pull, v.detect_loop, v.auto_loop):
+    for fn in ((v.pull,) if v.relay else ()) + (v.detect_loop, v.auto_loop):
         threading.Thread(target=fn, daemon=True).start()
     log(f"vision on :{a.port} brain={v.brain_name} preset={v.preset}")
     try:
@@ -1125,7 +1198,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--token", required=True)
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--cam-port", type=int, default=8799)
-    ap.add_argument("--cam-token", required=True)
+    ap.add_argument("--cam-token", default="", help="relay mode: frames from rose-phonecam instead of the page")
+    ap.add_argument("--rotate", type=int, default=0, choices=[0, 90, 180, 270], help="relay mode: turn frames")
     ap.add_argument("--brain", choices=["claude", "rose"], default="rose")
     ap.add_argument("--preset", default="look")
     ap.add_argument("--find", default="")

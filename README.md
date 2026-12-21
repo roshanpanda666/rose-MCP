@@ -194,8 +194,10 @@ Baseline from real calls in `~/rose/logs` (2026-12-03 to 12-16): `take_screensho
 
 ## Vision mode (AR on the phone camera)
 
-Say **"open camera"** or **"vision mode on"** in a voice chat. ROSE starts the phone camera, opens a full-screen
-live view in Chrome on the phone, and draws on it: boxes, labels, arrows, step numbers and price tags pinned to
+Say **"open camera"** or **"vision mode on"** in a voice chat. ROSE opens a full-screen live view in Chrome on
+the phone, which uses the phone's own camera (smooth, the right way up; Chrome asks for the camera once) and sends
+small frames to the laptop for tracking, and draws on it. Tap a thing to ask what it is; SCAN asks about the whole
+view (market: prices + total); torch and camera-flip buttons sit next to it: boxes, labels, arrows, step numbers and price tags pinned to
 the objects. Labels stay on their objects as the phone moves, and come back when you turn back to something.
 
 - **Brain Rose** (default, any client, token-light): `vision_look(question)` is answered inside the helper by a
@@ -213,7 +215,8 @@ How it stays cheap: YOLO-World (open vocabulary, ~50-100 ms a frame on the CPU) 
 second and optical flow moves every box with the scene each frame; the brain is called only when you ask, or
 (brain Rose + market) when the scene changed and settled. Setup: `scripts/install_vision.sh` (sidecar venv in
 `~/.local/share/rose-vision`). Config: `vision_brain`, `vision_currency` (default INR), `vision_model`,
-`vision_quality`. Security: `vision_start` is gated like `phone_camera_live_stream` (approval + fingerprint),
+`vision_quality`, `vision_source` ("browser", or "relay" = the old scrcpy camera via the laptop, with
+`vision_rotate`). Security: `vision_start` is gated like `phone_camera_live_stream` (approval + fingerprint),
 `vision_look` only works for the caller whose start was approved, `vision_stop` is never gated. The helper
 listens on 127.0.0.1 under a random token; the phone reaches it through `adb reverse`.
 
