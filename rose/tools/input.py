@@ -288,18 +288,32 @@ def _paste_keys(win: dict | None) -> str:
     return "ctrl+shift+v" if _TERMINALS.search(hay) else "ctrl+v"
 
 
-def _type_fast(text: str, win: dict | None) -> str:
+def _type_fast(text: str, win: dict | None, soft_newlines: bool = False) -> str:
     """Short text: xdotool type with a minimal delay. Longer text: clipboard paste, then the user's previous
     clipboard text is put back. Falls back to typing when the clipboard holds something that isn't text
-    (an image would be lost) or can't be set. Returns 'paste' or 'type'."""
-    if len(text) > PASTE_OVER and session_type() == "x11":
+    (an image would be lost) or can't be set. Returns 'paste' or 'type'. soft_newlines (ui_fill): multi-line
+    text is always pasted, or typed with Shift+Return between lines; never a bare Return."""
+    if (len(text) > PASTE_OVER or (soft_newlines and "\n" in text)) and session_type() == "x11":
         try:
             if _paste(text, win):
                 return "paste"
         except Exception:
             pass
+    if soft_newlines and "\n" in text:  # field fills: never type a raw newline: it is Return, which submits chat boxes (Claude Code, WhatsApp)
+        _type_lines(text)
+        return "type"
     run(["xdotool", "type", "--delay", str(TYPE_DELAY_MS), "--", text], timeout=max(15, len(text) * 0.05))
     return "type"
+
+
+def _type_lines(text: str) -> None:
+    """Type multi-line text with Shift+Return between lines: the newline key in chat inputs, where a plain
+    Return sends (2026-12-21: a follow-up to Claude Code went out as 3 messages)."""
+    for i, line in enumerate(text.replace("\r\n", "\n").split("\n")):
+        if i:
+            run(["xdotool", "key", "--clearmodifiers", "shift+Return"])
+        if line:
+            run(["xdotool", "type", "--delay", str(TYPE_DELAY_MS), "--", line], timeout=max(15, len(line) * 0.05))
 
 
 def _paste(text: str, win: dict | None) -> bool:

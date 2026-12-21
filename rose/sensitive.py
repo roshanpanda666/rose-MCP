@@ -1,8 +1,8 @@
-"""Sensitive actions: the one place that lists what always needs a fresh fingerprint.
+"""Sensitive actions: the one place that lists what asks for a fingerprint when no approval window is open.
 
-In fingerprint mode, a fingerprint opens a 30-minute approval window for routine tools, and Jarvis mode
-runs routine tools with no prompt at all. Neither covers the actions listed here: each one needs its own
-fresh fingerprint, every time, for every caller (Claude sessions and the Rose phone app included).
+In fingerprint mode (2026-12-21), one fingerprint opens a 30-minute approval window (10 idle minutes close it
+early) that covers EVERY tool, these included. With no window open, each action here asks for a fingerprint
+(and that approval opens the window); Jarvis mode, the read tier and trusted-app rules never cover them.
 
 To add an action, put its tool name in SENSITIVE_TOOLS (whole tool) or add an ArgRule (only when an
 argument matches, e.g. opening a payment app). Users can also add tool names without a code change with
@@ -66,7 +66,8 @@ ARG_RULES: tuple[ArgRule, ...] = (
     ArgRule(frozenset({"whatsapp_memory"}), ("action",), r"^forget$", DELETE),
     # one-call macros: the ones that send, call, share or delete are as sensitive as the tools they wrap
     ArgRule(frozenset({"phone_macro"}), ("macro",),
-            r"^(message|text|call|video_call|whatsapp_call|reply_last|send_location|share_photo)$", SEND),
+            r"^(message|text|call|video_call|whatsapp_call|reply_last|send_location|share_photo|youtube_share|web_share)$",
+            SEND),
     ArgRule(frozenset({"phone_macro"}), ("macro",), r"^(delete_contact|block_number|notifications_clear)$", DELETE),
     ArgRule(frozenset({"laptop_macro"}), ("macro",), r"^(whatsapp_send|hand_to_claude|claude_ask|claude_followup)$", SEND),
     ArgRule(frozenset({"laptop_macro"}), ("macro",), r"^(downloads_sort|trash|empty_trash)$", DELETE),

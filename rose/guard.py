@@ -23,10 +23,12 @@ import contextvars
 import functools
 import inspect
 import json
+import os
 import re
 import secrets
 import threading
 import time
+from datetime import datetime
 from collections import deque
 from collections.abc import Callable
 from typing import Any
@@ -206,6 +208,14 @@ def caller() -> str:
 
 # While the approval page runs a parked call, the client that asked for it (not the approver's page).
 _acting_for: contextvars.ContextVar[str | None] = contextvars.ContextVar("rose_acting_for", default=None)
+# The approval whose parked call is running right now (phone_voice_note picks up its pre-rendered clip by it).
+_running_approval: contextvars.ContextVar[str | None] = contextvars.ContextVar("rose_running_approval",
+                                                                              default=None)
+
+
+def running_approval_id() -> str | None:
+    """Id of the approved, parked call running in this context, else None."""
+    return _running_approval.get()
 
 
 def effective_caller() -> str:
@@ -380,12 +390,16 @@ def load_approval(aid: str) -> dict | None:
     rec = json.loads(p.read_text())
     if rec["status"] == "pending" and time.time() - rec["created"] > APPROVAL_TTL:
         rec["status"] = "expired"
-        p.write_text(json.dumps(rec, default=str))
+        _save(rec)
     return rec
 
 
 def _save(rec: dict) -> None:
-    (APPROVAL_DIR / f"{rec['id']}.json").write_text(json.dumps(rec, default=str))
+    """Write atomically: approved actions finish in a background thread while check_approval reads the record."""
+    p = APPROVAL_DIR / f"{rec['id']}.json"
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(rec, default=str))
+    os.replace(tmp, p)
 
 
 def approve(aid: str, passphrase: str) -> dict:
@@ -433,17 +447,36 @@ def _run_parked(rec: dict) -> dict:
     if "wait" in params:
         args["wait"] = 0  # don't hold the approval page; the caller collects results via check_approval
     token = _acting_for.set(rec["caller"])
+    atoken = _running_approval.set(rec["id"])
+    rec["started"] = time.time()
     try:
         result = fn(**args)
         rec["status"], rec["result"] = "done", _text_of(result)[:4000]
     except Exception as e:
         rec["status"], rec["result"] = "failed", f"{type(e).__name__}: {e}"
     finally:
+        _running_approval.reset(atoken)
         _acting_for.reset(token)
     rec["finished"] = time.time()
     _save(rec)
     _log({"event": "approval_granted", "tool": rec["tool"], "caller": rec["caller"], "status": rec["status"]})
+    _log_timing(rec)
     return rec
+
+
+def _log_timing(rec: dict) -> None:
+    """One 'approval_timing' log line per approved call: seconds from the request to each stage, so slow
+    approvals can be profiled from the logs (created, push queued, prompt opened on the phone, fingerprint
+    verified, action started, action finished)."""
+    c = float(rec.get("created") or 0)
+    if not c:
+        return
+    stages = {k: round(float(rec[k]) - c, 2) for k in ("push_queued", "opened", "approved", "started", "finished")
+              if rec.get(k)}
+    if rec.get("started") and rec.get("finished"):
+        stages["action_s"] = round(float(rec["finished"]) - float(rec["started"]), 2)
+    _log({"event": "approval_timing", "ts": datetime.fromtimestamp(c).isoformat(timespec="seconds"),
+          "tool": rec["tool"], "caller": rec["caller"], "status": rec["status"], **stages})
 
 
 def deny(aid: str) -> None:
@@ -453,6 +486,8 @@ def deny(aid: str) -> None:
         rec["status"] = "denied"
         _save(rec)
         _log({"event": "approval_denied", "tool": rec["tool"], "caller": rec["caller"]})
+        from rose import voice_prerender
+        voice_prerender.discard(aid, "denied")
 
 
 def check_approval(approval_id: str) -> dict:
@@ -469,6 +504,14 @@ def check_approval(approval_id: str) -> dict:
 
 
 # ---------------- the wrapper ----------------
+
+def _prerender(name: str, bound: dict, parked: dict) -> dict:
+    """A voice note was just parked: start making its audio while the user decides (sends nothing)."""
+    if isinstance(parked, dict) and parked.get("status") == "approval_required":
+        from rose import voice_prerender
+        voice_prerender.start(str(parked.get("approval_id", "")), name, bound)
+    return parked
+
 
 def guarded(name: str, fn: Callable, read_only: bool) -> Callable:
     """Wrap a (logged) tool function with lockdown, rate limit, approval and untrusted-content rules."""
@@ -512,7 +555,7 @@ def guarded(name: str, fn: Callable, read_only: bool) -> Callable:
                 parked = fingerprint.gate(name, bound, who, fresh=needs_fresh(name, {**bound, **kwargs}),
                                           read_only=read_only)
                 if parked is not None:
-                    return parked
+                    return _prerender(name, bound, parked)
                 try:
                     result = fn(*args, **kwargs)
                 except Exception:
@@ -529,7 +572,7 @@ def guarded(name: str, fn: Callable, read_only: bool) -> Callable:
             fresh = needs_fresh(name, {**bound, **kwargs})
             if fresh or not grant_active(who):  # a grant never covers fresh-only calls
                 if has_confirm and kwargs.get("confirm"):
-                    return _new_approval(name, bound, who, grant=not fresh)
+                    return _prerender(name, bound, _new_approval(name, bound, who, grant=not fresh))
                 if name in set(cfg.get("approval_required_tools", ["webcam_capture"])) | ALWAYS_APPROVE:
                     return _new_approval(name, bound, who, grant=not fresh)
                 if name in GUI_TOOLS or (name == "open_url" and fresh):

@@ -236,13 +236,29 @@ def _followup_a11y(folder: Path, task: str) -> str:
     except ToolError as e:
         return (f"Typed the follow-up into Claude Code in VS Code ({folder.name}) but couldn't press Send ({e}). "
                 "It's NOT sent: press Enter there.")
+    # Send is pressed exactly once. Proof it went: the submit hook logged it, and the Message input is empty.
     ok = _wait(lambda: _prompt_submitted(folder, task, since) is not False, 6, 0.3)
+    left = _input_text(title)
+    if left and _key(left) and _key(task)[:30] in _key(left):
+        return (f"Typed the follow-up into Claude Code in VS Code ({folder.name}) and pressed Send once, but it's "
+                "still in the Message input: NOT sent. Press Enter there.")
     if ok and _prompt_submitted(folder, task, since) is None:
-        return f"Sent the follow-up to Claude Code in VS Code ({folder.name}) (Send pressed; hooks off, so not confirmed)."
+        return (f"Sent the follow-up to Claude Code in VS Code ({folder.name}) (Send pressed once, input empty; "
+                "hooks off, so not confirmed by Claude).")
     if not ok:
         return (f"Typed the follow-up into Claude Code in VS Code ({folder.name}) and pressed Send, but Claude didn't "
                 "confirm it. Check VS Code before sending again.")
-    return f"Sent the follow-up to the current Claude Code session in VS Code ({folder.name})."
+    return f"Sent the follow-up to the current Claude Code session in VS Code ({folder.name}) as one message."
+
+
+def _input_text(title: str) -> str | None:
+    """What's left in Claude Code's Message input after Send ('' = empty), None if it can't be read."""
+    from rose.tools import ui
+    try:
+        el = ui._call({"op": "read", "window": title, "element": "Message input", "max_chars": 2000}).get("element")
+    except Exception:  # noqa: BLE001  (tree gone, panel closed): can't tell
+        return None
+    return str((el or {}).get("value") or "")
 
 
 def _prompt_submitted(folder: Path, task: str, since: float) -> bool | None:

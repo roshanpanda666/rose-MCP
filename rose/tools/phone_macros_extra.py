@@ -397,3 +397,7 @@ for _n, _fn, _args, _about in (("calc", calc, "value (sum, e.g. 18% of 2450)", "
                                ("time_in", time_in, "value (city/country)", "local time somewhere"),
                                ("crypto", crypto, "value (coin, default bitcoin)", "crypto price")):
     MACROS[_n] = Macro((lambda f: lambda value="", query="", **_: f(value or query))(_fn), _args, _about, "info")
+
+
+# alarm_list / alarm_delete (Clock app scripting) register themselves into MACROS
+from rose.tools import phone_alarms  # noqa: E402,F401

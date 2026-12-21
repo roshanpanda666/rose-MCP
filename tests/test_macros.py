@@ -257,3 +257,85 @@ def test_claude_macros(monkeypatch):
     L.laptop_macro("claude_followup", text="also fix lint", confirm=True)
     assert got == [("add a README", "rose-MCP", True, False), ("also fix lint", "", True, True)]
     assert sensitive.reason("laptop_macro", {"macro": "claude_followup"}) == sensitive.SEND
+
+
+# ---------------- youtube_share / web_share ----------------
+
+@pytest.mark.parametrize("macro", ["youtube_share", "web_share"])
+def test_share_macros_need_confirm_and_fingerprint(ph, macro, monkeypatch):
+    searched = []
+    monkeypatch.setattr(L, "first_youtube_result", lambda q: searched.append(q) or ("dQw4w9WgXcQ", "t"))
+    with pytest.raises(ToolError, match="confirm=true"):
+        M.phone_macro(macro, who="sunil", query="anything")
+    assert ph == ([], []) and searched == []  # no search, nothing touched the phone
+    assert sensitive.reason("phone_macro", {"macro": macro}) == sensitive.SEND
+
+
+def test_youtube_share_sends_title_and_link(ph, monkeypatch):
+    sent = []
+    monkeypatch.setattr(L, "first_youtube_result", lambda q: ("dQw4w9WgXcQ", "Never Gonna **Give** You Up"))
+    monkeypatch.setattr(A, "_send_message", lambda *a, **k: sent.append(a) or "ok")
+    out = M.phone_macro("youtube_share", who="sunil", query="rick roll", confirm=True)
+    assert sent == [("Sunil Annaa", "+919000000101", "Never Gonna Give You Up\nhttps://youtu.be/dQw4w9WgXcQ",
+                     "whatsapp")]
+    assert "Never Gonna Give You Up" in out and "https://youtu.be/dQw4w9WgXcQ" in out
+
+
+def test_youtube_share_bad_contact_fails_before_search(ph, monkeypatch):
+    monkeypatch.setattr(L, "first_youtube_result", lambda q: pytest.fail("searched before resolving contact"))
+    with pytest.raises(ToolError):
+        M.phone_macro("youtube_share", who="Nobody Atall", query="x", confirm=True)
+
+
+def _fake_search(monkeypatch, results):
+    from rose.tools import freellm
+    monkeypatch.setattr(freellm, "freellm_web_search", lambda q, max_results=5: {"results": results})
+
+
+RESULTS = [{"title": "no link", "url": "javascript:alert(1)"},
+           {"title": "Python 3.13.0 | Python.org", "url": "https://www.python.org/downloads/release/python-3130",
+            "content": "# Python 3.13.0\n\nNote: superseded.\n\n**Release date:** Oct 7\n\n"
+                       "Python 3.13.0 is the newest major release of the [Python](https://python.org) language. "
+                       "It has many features."}]
+
+
+def test_web_share_text(ph, monkeypatch):
+    _fake_search(monkeypatch, RESULTS)
+    sent = []
+    monkeypatch.setattr(A, "_send_message", lambda *a, **k: sent.append(a) or "ok")
+    out = M.phone_macro("web_share", who="sunil", query="python 3.13", confirm=True)
+    msg = sent[0][2]
+    assert msg == ("Python 3.13.0 | Python.org\n"
+                   "Python 3.13.0 is the newest major release of the Python language.\n"
+                   "https://www.python.org/downloads/release/python-3130")
+    assert "https://www.python.org/downloads/release/python-3130" in out
+
+
+def test_web_share_voice_then_link(ph, monkeypatch):
+    _fake_search(monkeypatch, RESULTS)
+    sent, notes = [], []
+    monkeypatch.setattr(A, "_send_message", lambda *a, **k: sent.append(a) or "ok")
+    monkeypatch.setattr(A, "phone_voice_note", lambda who, text, confirm=False: notes.append((who, text, confirm))
+                        or f"Sent {who} a voice note")
+    out = M.phone_macro("web_share", who="sunil", query="python 3.13", mode="voice", confirm=True)
+    spoken = "Python 3.13.0 | Python.org. Python 3.13.0 is the newest major release of the Python language."
+    assert notes == [("Sunil Annaa", spoken, True)]
+    assert sent[0][2].endswith("https://www.python.org/downloads/release/python-3130") and "voice note" in out
+
+
+def test_web_share_voice_unsure_skips_link(ph, monkeypatch):
+    _fake_search(monkeypatch, RESULTS)
+    sent = []
+    monkeypatch.setattr(A, "_send_message", lambda *a, **k: sent.append(a) or "ok")
+    monkeypatch.setattr(A, "phone_voice_note", lambda *a, **k: "Asked WhatsApp to send ... couldn't see it.")
+    out = M.phone_macro("web_share", who="sunil", query="x", mode="voice", confirm=True)
+    assert sent == [] and "link was not sent" in out
+
+
+def test_web_share_no_link_sends_nothing(ph, monkeypatch):
+    _fake_search(monkeypatch, [{"title": "x", "url": ""}])
+    monkeypatch.setattr(A, "_send_message", lambda *a, **k: pytest.fail("sent"))
+    with pytest.raises(ToolError, match="Nothing was sent"):
+        M.phone_macro("web_share", who="sunil", query="x", confirm=True)
+    with pytest.raises(ToolError, match="mode must be"):
+        M.phone_macro("web_share", who="sunil", query="x", mode="video", confirm=True)

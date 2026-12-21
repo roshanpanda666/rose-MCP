@@ -32,6 +32,8 @@ SPEAKER = "Stone 190"  # Roshan's Bluetooth speaker
 REC_PID = ROSE_HOME / "run" / "screen_record.json"
 REC_DIR = Path.home() / "Videos" / "rose"
 YT_ID = re.compile(r'"videoId":"([\w-]{11})"')
+YT_TITLED = re.compile(r'"videoRenderer":\{"videoId":"([\w-]{11})".{0,4000}?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"',
+                       re.DOTALL)
 
 
 def macro(group: str, args: str, about: str, confirm: str = ""):
@@ -57,17 +59,37 @@ def _onoff(v: str) -> str:
     raise ToolError("value must be on or off.")
 
 
-def first_youtube_video(query: str) -> str:
-    """Video id of the first YouTube search result (one HTTP GET from the laptop; no clicking)."""
+def _youtube_results_html(query: str) -> str:
     req = urllib.request.Request(f"https://www.youtube.com/results?search_query={quote_plus(query)}",
                                  headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)",
                                           "Accept-Language": "en"})
     with urllib.request.urlopen(req, timeout=10) as r:
-        html = r.read(1_500_000).decode(errors="replace")
-    m = YT_ID.search(html)
+        return r.read(1_500_000).decode(errors="replace")
+
+
+def first_youtube_video(query: str) -> str:
+    """Video id of the first YouTube search result (one HTTP GET from the laptop; no clicking)."""
+    m = YT_ID.search(_youtube_results_html(query))
     if not m:
         raise ToolError(f"YouTube found no video for '{query}'.")
     return m.group(1)
+
+
+def first_youtube_result(query: str) -> tuple[str, str]:
+    """(video id, title) of the first real video in the YouTube results (one HTTP GET; ads and shorts use
+    other renderers, so they're skipped). The title is '' when the page didn't carry one."""
+    html = _youtube_results_html(query)
+    m = YT_TITLED.search(html)
+    if m:
+        try:
+            title = json.loads(f'"{m.group(2)}"')
+        except ValueError:
+            title = m.group(2)
+        return m.group(1), " ".join(title.split())
+    m = YT_ID.search(html)
+    if not m:
+        raise ToolError(f"YouTube found no video for '{query}'.")
+    return m.group(1), ""
 
 
 def _contact_number(who: str) -> tuple[str, str]:

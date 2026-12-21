@@ -260,14 +260,24 @@ def ui_fill(window: str, element: str, text: str) -> str:
         raise ToolError(f"Not typing: {out['focused_for_typing']} didn't take keyboard focus. Try ui_click on "
                         f"it first, then ui_fill again.")
     run(["xdotool", "key", "--clearmodifiers", "ctrl+a"])  # field focused: replace by typing
-    run(["xdotool", "type", "--delay", "8", "--", text], timeout=max(15, len(text) * 0.05))
+    # Multi-line or long text is pasted (newlines go in as text, never as Return, which submits chat inputs;
+    # and 4000 chars paste instantly instead of ~30 s of keystrokes). Short single lines are typed.
+    from rose.tools import input as rose_input
+    how = rose_input._type_fast(text, act, soft_newlines=True)
     time.sleep(0.2)
-    try:
-        back = _call({"op": "read", "window": window, "element": out["id"],
-                      "max_chars": max(500, min(len(text) + 200, 20000))}).get("element")
-    except ToolError:
-        back = None
-    return f"Typed into {out['focused_for_typing']}." + _verify_value(back, text)
+    back = None
+    end = time.time() + (0.5 if how == "type" else 2.5)  # a paste lands a moment later: re-read until it shows
+    while True:
+        try:
+            back = _call({"op": "read", "window": window, "element": out["id"],
+                          "max_chars": max(500, min(len(text) + 200, 20000))}).get("element")
+        except ToolError:
+            back = None
+        if "Read-back OK" in _verify_value(back, text) or time.time() >= end:
+            break
+        time.sleep(0.25)
+    verb = "Pasted" if how == "paste" else "Typed"
+    return f"{verb} into {out['focused_for_typing']}." + _verify_value(back, text)
 
 
 # GNOME 48's shell loads libatk-bridge whenever toolkit-accessibility is on, and that bridge has a

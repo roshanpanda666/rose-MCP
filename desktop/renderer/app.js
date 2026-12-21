@@ -20,7 +20,10 @@ function el(tag, attrs, ...kids) {
 }
 const esc = (s) => String(s ?? "");
 const hhmm = (epoch) => new Date(epoch * 1000).toTimeString().slice(0, 5);
-const fpLeft = (w) => { const s = Math.max(0, Math.round(w.until - Date.now() / 1000)); return s >= 60 ? `${Math.floor(s / 60)}m left` : `${s}s left`; };
+const fmtLeft = (s) => s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
+// Approval window: closes at the 30-min cap or after the idle timeout, whichever is first (fp.ends_at).
+const fpLeft = (w) => `${fmtLeft(Math.max(0, Math.round((w.ends_at || w.until) - Date.now() / 1000)))} left`;
+const fpIdle = (w) => w.idle_left_s == null ? "" : ` · idle ${fmtLeft(w.idle_left_s)} of ${w.idle_minutes || 10}m`;
 function toast(msg, kind = "") {
   const t = el("div", { class: `toast ${kind}` }, typeof msg === "string" ? msg : JSON.stringify(msg));
   $("toasts").append(t);
@@ -175,7 +178,7 @@ function render() {
     k("activity", "Tool calls today", String(s.calls_today_n), `${s.remote_calls_today_n} from remote · ${s.errors_hour.length} errors last hour`, "logs"),
     k("phone", "Phone", phoneState.label, phoneState.sub, "phone"),
     k("shield", "Safety", s.lockdown ? "LOCKDOWN" : fpw && fpw.active ? `Approved · ${fpLeft(fpw)}` : s.grant ? "Grant open" : "Normal",
-      fpw && fpw.active ? `${fpw.caller || "client"} until ${hhmm(fpw.until)} or phone lock · sensitive asks` :
+      fpw && fpw.active ? `${fpw.caller || "client"} · cap ${hhmm(fpw.until)}${fpIdle(fpw)} · every tool` :
       s.grant ? `${s.grant.caller || "client"} pre-approved until ${hhmm(s.grant.until)}` :
       fpw && fpw.jarvis_free ? "Jarvis mode: routine tools run, sensitive asks" : `${s.pending_approvals.length} pending approvals`, "remote"),
   );
@@ -264,9 +267,9 @@ function renderRemote() {
   const fpOpen = !!(s.fp_window && s.fp_window.active);
   $("endGrant").disabled = !s.grant && !fpOpen;
   $("grantLine").textContent = fpOpen
-    ? `Fingerprint approval window open for ${s.fp_window.caller || "a client"}: ${fpLeft(s.fp_window)} (until ${hhmm(s.fp_window.until)}, ends early if the phone locks). Sending, deleting and payments still ask every time.`
+    ? `Fingerprint approval window open for ${s.fp_window.caller || "a client"}: ${fpLeft(s.fp_window)} (hard cap ${hhmm(s.fp_window.until)}${fpIdle(s.fp_window)}; any ROSE call resets the idle timer). Covers every tool, sending, deleting and payments included. Survives the phone locking.`
     : s.grant ? `Approval grant open for ${s.grant.caller || "a client"} until ${hhmm(s.grant.until)}.`
-    : s.fp_window && s.fp_window.enabled ? `No approval window open: the next action asks for your fingerprint (window ${s.fp_window.minutes} min).` : "No approval grant open.";
+    : s.fp_window && s.fp_window.enabled ? `No approval window open: the next action asks for your fingerprint (window ${s.fp_window.minutes} min, closes after ${s.fp_window.idle_minutes || 10} idle min).` : "No approval grant open.";
   if (document.activeElement !== $("ngrokDomain")) $("ngrokDomain").value = s.tunnel.ngrok_domain || "";
   if (document.activeElement !== $("tunnelProvider")) $("tunnelProvider").value = s.tunnel.provider === "ngrok" ? "ngrok" : "cloudflare";
   $("checklist").replaceChildren(...s.tunnel.readiness.map((r) => el("li", null,

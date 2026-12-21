@@ -162,9 +162,11 @@ def test_voice_note_needs_words_and_confirm(vn):
         A.phone_voice_note("rahul sharma", "x" * (A.MAX_VOICE_NOTE + 1), confirm=True)
     with pytest.raises(ToolError, match="confirm=true"):
         A.phone_voice_note("rahul sharma", "on my way")
+    assert made == []  # no confirm: no audio made
     with pytest.raises(ToolError, match="Several contacts"):
         A.phone_voice_note("rahul", "on my way", confirm=True)
-    assert shell == [] and made == [] and noted == []          # no audio made, nothing sent
+    # confirm=true starts Kokoro alongside the contact lookup (2026-12-21); the clip stays on the laptop
+    assert shell == [] and noted == []          # nothing pushed to the phone, nothing sent
 
 
 def test_voice_note_refuses_groups(vn, monkeypatch):

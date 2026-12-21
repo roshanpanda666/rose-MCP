@@ -316,3 +316,81 @@ def test_followup_a11y_no_panel_falls_back(monkeypatch):
         raise ToolError("No element")
     monkeypatch.setattr(ui, "ui_fill", nofill)
     assert handoff._followup_a11y(Path("/x/proj"), "x") == ""
+
+
+MULTI = "Test from ROSE.\nLine 2: line breaks.\nLine 3: one message please."
+
+
+def test_followup_multiline_goes_in_once_and_send_is_pressed_once(monkeypatch):
+    """2026-12-21: a 3-line follow-up arrived as 3 messages (each newline typed as Return) and the last line
+    stayed in the input. The whole prompt is filled once, Send is pressed once, and the input must be empty."""
+    from rose.tools import ui
+    calls = []
+    monkeypatch.setattr(handoff, "_window_for", lambda folder: {"id": "0x1", "title": "Claude - proj - Visual Studio Code"})
+    monkeypatch.setattr(ui, "ui_fill", lambda w, e, t: calls.append(("fill", e, t)) or "Pasted. Read-back OK")
+    monkeypatch.setattr(ui, "ui_click", lambda w, e: calls.append(("click", e)) or "pressed")
+    monkeypatch.setattr(handoff, "_prompt_submitted", lambda f, t, s: True)
+    monkeypatch.setattr(handoff, "_input_text", lambda title: "")
+    out = handoff._followup_a11y(Path("/x/proj"), MULTI)
+    assert calls == [("fill", "Message input", MULTI), ("click", "Send message")]
+    assert "one message" in out
+
+
+def test_followup_left_in_the_input_is_reported_not_sent(monkeypatch):
+    from rose.tools import ui
+    monkeypatch.setattr(handoff, "_window_for", lambda folder: {"id": "0x1", "title": "t"})
+    monkeypatch.setattr(ui, "ui_fill", lambda w, e, t: "Read-back OK")
+    clicks = []
+    monkeypatch.setattr(ui, "ui_click", lambda w, e: clicks.append(e) or "pressed")
+    monkeypatch.setattr(handoff, "_prompt_submitted", lambda f, t, s: False)
+    monkeypatch.setattr(handoff, "_wait", lambda pred, s, step=0.15: pred())
+    monkeypatch.setattr(handoff, "_input_text", lambda title: MULTI)
+    out = handoff._followup_a11y(Path("/x/proj"), MULTI)
+    assert "NOT sent" in out and clicks == ["Send message"]  # never a second press
+
+
+def _fill_env(monkeypatch, paste_ok=True):
+    """ui_fill on a field without an editable-text interface (Claude Code's webview input): it must type."""
+    from rose.tools import input as I
+    from rose.tools import ui
+    keys, typed, pasted = [], [], []
+    monkeypatch.setattr(ui, "_call", lambda req: (
+        {"window": "w", "id": "e1", "focused": True, "focused_for_typing": "Message input"} if req["op"] != "read"
+        else {"element": {"value": MULTI}}))
+    monkeypatch.setattr(ui, "_x_active", lambda: {"title": "w"})
+    monkeypatch.setattr(I, "session_type", lambda: "x11")
+    monkeypatch.setattr(I, "_paste", lambda text, win: pasted.append(text) or paste_ok)
+
+    def run(cmd, **kw):
+        if cmd[:2] == ["xdotool", "key"]:
+            keys.append(cmd[-1])
+        elif cmd[:2] == ["xdotool", "type"]:
+            typed.append(cmd[-1])
+    monkeypatch.setattr(ui, "run", run)
+    monkeypatch.setattr(I, "run", run)
+    monkeypatch.setattr(ui.time, "sleep", lambda s: None)
+    return keys, typed, pasted
+
+
+def test_ui_fill_pastes_multiline_text_never_a_bare_return(monkeypatch):
+    from rose.tools import ui
+    keys, typed, pasted = _fill_env(monkeypatch)
+    out = ui.ui_fill("w", "Message input", MULTI)
+    assert pasted == [MULTI] and typed == [] and "Return" not in keys and "Read-back OK" in out
+
+
+def test_ui_fill_without_clipboard_types_lines_with_shift_return(monkeypatch):
+    from rose.tools import ui
+    keys, typed, pasted = _fill_env(monkeypatch, paste_ok=False)
+    ui.ui_fill("w", "Message input", MULTI)
+    assert typed == MULTI.split("\n") and all("\n" not in t for t in typed)
+    assert keys.count("shift+Return") == 2 and "Return" not in keys
+
+
+def test_type_text_keeps_newline_as_enter(monkeypatch):
+    """type_text (terminals: one command per line) is unchanged: only ui_fill uses soft newlines."""
+    from rose.tools import input as I
+    typed = []
+    monkeypatch.setattr(I, "session_type", lambda: "x11")
+    monkeypatch.setattr(I, "run", lambda cmd, **kw: typed.append(cmd[-1]))
+    assert I._type_fast("ls\npwd", None) == "type" and typed == ["ls\npwd"]

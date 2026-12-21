@@ -350,6 +350,96 @@ def m_share_photo(who="", **_):
     return f"Shared the newest photo ({fname}) with {name} ({number}) on WhatsApp{pressed}."
 
 
+# ---------------- find it and share it (search on the laptop, send on WhatsApp; no model between steps) -------
+
+_MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MD_JUNK = re.compile(r"[*_`>#]+")
+
+
+def _clean(text: str, limit: int) -> str:
+    """One line of outside text, safe to forward: markdown links -> their words, no markup, no control chars."""
+    t = _MD_LINK.sub(r"\1", text or "")
+    t = "".join(ch if ch.isprintable() else " " for ch in _MD_JUNK.sub(" ", t))
+    t = " ".join(t.split())
+    return t if len(t) <= limit else t[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
+def _summary_line(result: dict) -> str:
+    """First real sentence of a search result (skips headings, bullets, 'Note:' lines and short fragments)."""
+    for key in ("snippet", "description", "extract", "content"):
+        raw = str(result.get(key) or "")
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line or line.startswith(("#", "*", "-", "|", ">", "!")) or line.lower().startswith("note:"):
+                continue
+            line = _clean(line, 400)
+            if len(line) < 40:
+                continue
+            first = re.split(r"(?<=[.!?])\s", line, maxsplit=1)[0]
+            return _clean(first, 200)
+    return ""
+
+
+def _best_web_result(query: str) -> dict:
+    from rose.tools import freellm
+    try:
+        found = freellm.freellm_web_search(query, max_results=5)
+    except ToolError as e:
+        raise ToolError(f"Web search didn't answer: {e} Nothing was sent.") from None
+    results = found.get("results") if isinstance(found, dict) else None
+    for r in results or []:
+        url = str(r.get("url") or "").strip() if isinstance(r, dict) else ""
+        if re.match(r"^https?://\S+$", url):
+            return {"title": _clean(str(r.get("title") or ""), 120) or url, "url": url, "summary": _summary_line(r)}
+    raise ToolError(f"The web search found no link for '{query}'. Nothing was sent.")
+
+
+def _wa_send(name: str, number: str, message: str) -> str:
+    if len(message) > A.MAX_MSG:
+        message = message[:A.MAX_MSG]
+    return A._send_message(name, number, message, "whatsapp")
+
+
+@macro("comms", "query, who", "find a YouTube video and send its link to someone on WhatsApp",
+       "sends a YouTube link on WhatsApp")
+def m_youtube_share(who="", query="", **_):
+    from rose.tools.laptop_macros import first_youtube_result
+    q = _need(query, "query (what to find on YouTube)")
+    name, number = A._whatsapp_recipient(_who(who), "youtube_share")  # a bad contact fails before any search
+    try:
+        vid, title = first_youtube_result(q)  # one HTTP GET on the laptop
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001 - network/parse failure: say so, send nothing
+        raise ToolError(f"YouTube search didn't answer: {e} Nothing was sent.") from None
+    url = f"https://youtu.be/{vid}"
+    title = _clean(title, 120)
+    _wa_send(name, number, f"{title}\n{url}" if title else url)
+    return f"Sent {name} ({number}) on WhatsApp: \"{title or 'YouTube video'}\" {url}"
+
+
+@macro("comms", "query, who, mode=text|voice", "web-search something and send the best link + one-line summary "
+       "to someone on WhatsApp (mode=voice: summary as a voice note in Rose's voice, then the link)",
+       "sends a web link on WhatsApp")
+def m_web_share(who="", query="", mode="", **_):
+    q = _need(query, "query (what to search for)")
+    m = (mode or "text").strip().lower()
+    if m not in ("text", "voice"):
+        raise ToolError("mode must be 'text' (default) or 'voice'.")
+    name, number = A._whatsapp_recipient(_who(who), "web_share")  # a bad contact fails before any search
+    best = _best_web_result(q)
+    title, url, summary = best["title"], best["url"], best["summary"]
+    if m == "voice":
+        spoken = f"{title}. {summary}" if summary else title
+        note = A.phone_voice_note(name, spoken[:A.MAX_VOICE_NOTE], confirm=True)
+        if not note.startswith("Sent "):  # unsure whether the note went: don't stack a link on top of it
+            return f"{note} The link was not sent: {url}"
+        _wa_send(name, number, f"{title}\n{url}")
+        return f"Sent {name} ({number}) on WhatsApp a voice note (\"{spoken[:160]}\") and the link: \"{title}\" {url}"
+    _wa_send(name, number, "\n".join(x for x in (title, summary, url) if x))
+    return f"Sent {name} ({number}) on WhatsApp: \"{title}\" {url}" + (f" ({summary})" if summary else "")
+
+
 @macro("comms", "", "missed calls (newest 10, with contact names)")
 def m_missed_calls(**_):
     out = str(phone._adb("shell", "content query --uri content://call_log/calls --projection "
@@ -1138,9 +1228,9 @@ def phone_macro_list(query: str = "") -> dict:
 
 def phone_macro(macro: str, who: str = "", text: str = "", query: str = "", app: str = "", mode: str = "",
                 value: str = "", time: str = "", confirm: bool = False) -> object:  # noqa: A002
-    """Whole phone task in ONE call: message(who,text)=voice note, text, call, youtube_play(query), navigate,
-    google_reviews, clear_recents, set_alarm(time)... Guess names; don't list. Send/call/delete/camera need
-    confirm=true."""
+    """Whole phone task in ONE call: message(who,text)=voice note, text, call, youtube_play(query),
+    youtube_share/web_share(query,who,mode=voice?) send a found link, navigate, set_alarm(time)... Guess names;
+    don't list. Send/call/delete/camera need confirm=true."""
     name = macro.strip().lower().replace("-", "_").replace(" ", "_")
     if name in ("list", "help", ""):
         return phone_macro_list(query)

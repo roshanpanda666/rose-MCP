@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote
 
-from rose.common import ToolError
+from rose.common import ToolError, _log
 from rose.config import load_config
 from rose.tools import phone
 
@@ -393,6 +393,20 @@ def _share_confirm(nodes: list[dict], name: str) -> dict | None:
     return None
 
 
+_render_pool = None
+
+
+def _start_render(text: str):
+    """Kokoro + Opus for `text` in a worker thread; returns a Future of the Ogg/Opus bytes."""
+    global _render_pool
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rose.tools import phone_guard
+    if _render_pool is None:
+        _render_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="voice-note-tts")
+    return _render_pool.submit(lambda: phone_guard._to_opus(_kokoro(text)))
+
+
 def phone_voice_note(who: str, text: str, confirm: bool = False) -> str:
     """WhatsApp voice note to ONE person in Rose's voice saying `text` (the user's own words, never empty).
     Contact exactly as said, or a number; no groups, never a similar name. Needs confirm=true."""
@@ -402,13 +416,30 @@ def phone_voice_note(who: str, text: str, confirm: bool = False) -> str:
     if len(text) > MAX_VOICE_NOTE:
         raise ToolError(f"Voice note text too long ({len(text)} chars, max {MAX_VOICE_NOTE}). Send it as "
                         "several voice notes, or as a text with phone_message.")
+    from rose import guard, voice_prerender
+    from rose.tools import phone_guard
+    t0 = time.time()
+    marks: dict = {}
+    aid = guard.running_approval_id()  # approved after a pause: the clip was made while the user decided
+    render = None
+    if confirm and not (aid and voice_prerender.has(aid)):
+        # No clip waiting (e.g. inside an approval window the call runs at once): start Kokoro now, so its
+        # ~0.35 s per second of speech overlaps the contact lookup and waking the phone (sends nothing).
+        render = _start_render(text)
     name, number = _whatsapp_recipient(who, "phone_voice_note")
+    marks["recipient"] = time.time() - t0
     if not confirm:
         raise ToolError(f"This sends {name} ({number}) a WhatsApp voice note in Rose's voice saying: "
                         f"\"{text[:120]}\". If the user asked for it, call again with confirm=true.")
-    from rose.tools import phone_guard
     _awake()
-    uri = phone_guard._push_audio(phone_guard._to_opus(_kokoro(text)), ext="ogg")
+    marks["awake"] = time.time() - t0
+    clip = voice_prerender.take(aid, text) if aid and render is None else None
+    prerendered = clip is not None
+    if clip is None:
+        clip = render.result() if render is not None else phone_guard._to_opus(_kokoro(text))
+    marks["audio_ready"] = time.time() - t0
+    uri = phone_guard._push_audio(clip, ext="ogg")
+    marks["pushed"] = time.time() - t0
     sent_at = time.time()
     # With a jid, WhatsApp sends the shared clip to that chat straight away (no preview screen).
     phone._shell("am", "start", "-a", "android.intent.action.SEND", "-t", "audio/ogg",
@@ -435,6 +466,9 @@ def phone_voice_note(who: str, text: str, confirm: bool = False) -> str:
                      f"https://api.whatsapp.com/send?phone={number.lstrip('+')}", "-p", "com.whatsapp")
         time.sleep(1.0)
         got = _wait_ui(lambda nodes: _voice_note_in_chat(nodes, name, sent_at), 8)
+    marks["confirmed"] = time.time() - t0
+    _log({"event": "voice_note_timing", "chars": len(text), "prerendered": prerendered, "seen": bool(got),
+          "taps": len(taps), **{k: round(v, 2) for k, v in marks.items()}})
     if got == "notwa":
         raise ToolError(f"{name} ({number}) isn't on WhatsApp. Nothing was sent.")
     if not got:
