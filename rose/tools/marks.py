@@ -1,7 +1,14 @@
 """Numbered-overlay clicking ("set of marks"): every clickable thing in an area gets a numbered box, then
 click_mark(n) clicks it. Works for icons with no text.
 
-Sources, merged and de-duplicated (a box mostly inside an earlier one is dropped):
+What gets a number is the smallest thing worth clicking. A box that only holds other things (a web page, a chat
+pane, a message list) is dropped in favour of what is inside it; a chat row that is itself clickable keeps its
+number next to the buttons in it, and is labelled with the text it shows. Text inside a small control is that
+control's label, not another mark. A large area the tree says nothing about is read by OCR, line by line. When
+there are more than MAX_MARKS, controls stay and plain text goes first (it used to be whatever was lowest on
+screen, e.g. the message box and its Send button).
+
+Sources, merged and de-duplicated:
 1. the accessibility tree: named and unnamed actionable elements with exact boxes (buttons, links, tabs,
    icon-only toolbar buttons);
 2. OCR text boxes: Jarvis's live cache when it is fresh for the same window, else one OCR of the area (cached
@@ -10,7 +17,9 @@ Sources, merged and de-duplicated (a box mostly inside an earlier one is dropped
    edge map -> 4 px cells -> connected components.
 
 The marks live in memory for MARK_TTL_S together with the window they were made for. click_mark refuses stale
-marks (a different active window, or older than that) instead of clicking something that moved. Sensitive windows
+marks (a different active window, or older than that) and marks whose spot no longer shows the same thing, instead
+of clicking something that moved. A mark whose label is a sensitive button (Send, Delete, Pay...; rose/sensitive.py)
+is not clicked by number: click_on_screen names it, so the approval rules see what is pressed. Sensitive windows
 (password managers, banking, lock screens) are never marked.
 """
 
@@ -28,6 +37,7 @@ if TYPE_CHECKING:
 
 MARK_TTL_S = 120
 MAX_MARKS = 90
+SEEN_RADIUS = 14  # px around a mark that must still look the same when it is clicked
 MAX_ICONS = 30  # busy pages (video grids) light up as many 'icons': keep the strongest few
 CELL = 4  # px per cell for icon detection
 ICON_MIN, ICON_MAX = 12, 64  # px: icon blob size range
@@ -48,19 +58,83 @@ def _covered(a: tuple, b: tuple, share: float = 0.6) -> bool:
     return ix * iy >= share * area
 
 
+ROW_MAX_H = 130  # px: a clickable box up to this tall is one thing (a chat row, a card); the text in it is its label
+HOLDS = 2  # a box around at least this many other clickable things (or lines of text) only holds them
+OPAQUE_W, OPAQUE_H = 240, 160  # px: a box at least this big with nothing inside it is read by OCR
+
+
+def _area(m: dict) -> int:
+    return max(1, (m["x1"] - m["x0"]) * (m["y1"] - m["y0"]))
+
+
+def _has(big: dict, small: dict) -> bool:
+    """The centre of `small` is inside `big`, which is clearly larger."""
+    return (big["x0"] <= small["x"] < big["x1"] and big["y0"] <= small["y"] < big["y1"]
+            and _area(big) > 1.5 * _area(small))
+
+
+def _clickable(m: dict) -> bool:
+    return bool(m.get("act", m["kind"] not in ("text", "icon")))
+
+
+def split_containers(marks: list[dict]) -> list[dict]:
+    """Boxes that only hold other marks go; a clickable row without a name gets the text it shows as its label."""
+    out = []
+    for m in marks:
+        inside = [k for k in marks if k is not m and _has(m, k)]
+        tall = m["y1"] - m["y0"] > ROW_MAX_H
+        if inside and not _clickable(m):
+            continue
+        if tall and len(inside) >= HOLDS:
+            continue
+        if inside:
+            texts = [k for k in sorted(inside, key=lambda k: (k["y0"] // 12, k["x0"])) if k["label"] and not _clickable(k)]
+            if not m["label"]:
+                label = " ".join(k["label"] for k in texts)[:50]
+                # a row of several texts (a chat with its preview): content, not the name of a button
+                m = {**m, "label": label, "row": len(texts) > 1 and len(label) >= 25}
+            if texts and any(_clickable(k) and k["x0"] <= m["x"] < k["x1"] and k["y0"] <= m["y"] < k["y1"]
+                             for k in inside):
+                m = {**m, "x": texts[0]["x"], "y": texts[0]["y"]}  # its middle is another button: click its text
+        out.append(m)
+    return out
+
+
+def opaque_areas(marks: list[dict]) -> list[dict]:
+    """Large boxes with nothing inside them: the tree doesn't know what they show (canvas, terminal, chat pane)."""
+    return [m for m in marks if m["x1"] - m["x0"] >= OPAQUE_W and m["y1"] - m["y0"] >= OPAQUE_H
+            and not any(k is not m and _has(m, k) for k in marks)]
+
+
+def _duplicate(m: dict, k: dict) -> bool:
+    """`m` adds nothing to the kept mark `k`: about the same box, or text / an icon that is part of a control."""
+    a, b = _rect_of(m), _rect_of(k)
+    if _covered(a, b) and _covered(b, a, 0.5):
+        return True
+    if _covered(a, b):
+        return not _clickable(m) and k["y1"] - k["y0"] <= ROW_MAX_H
+    return _covered(b, a, 0.9) and not _clickable(m) and _clickable(k)
+
+
+def _prio(m: dict) -> int:
+    """What stays when there are too many marks: controls, then icons, then plain text."""
+    return 0 if _clickable(m) else (1 if m["kind"] != "text" and m["via"] != "tree" else 2)
+
+
 def merge(groups: list[list[dict]]) -> list[dict]:
-    """Earlier groups win: a mark mostly covered by (or covering most of) a kept one is dropped."""
+    """One list in reading order, at most MAX_MARKS. Earlier groups win when two marks are the same thing."""
     kept: list[dict] = []
     for group in groups:
-        for m in group:
+        for m in sorted(group, key=lambda m: not _clickable(m)):  # controls before the text on them
             r = _rect_of(m)
-            if r[2] - r[0] < 4 or r[3] - r[1] < 4:
-                continue
-            if any(_covered(r, _rect_of(k)) or _covered(_rect_of(k), r, 0.9) for k in kept):
+            if r[2] - r[0] < 4 or r[3] - r[1] < 4 or any(_duplicate(m, k) for k in kept):
                 continue
             kept.append(m)
+    if len(kept) > MAX_MARKS:
+        kept.sort(key=lambda m: (_prio(m), m["y0"], m["x0"]))
+        kept = kept[:MAX_MARKS]
     kept.sort(key=lambda m: (m["y0"] // 12, m["x0"]))  # reading order, row by row
-    return kept[:MAX_MARKS]
+    return kept
 
 
 def _tree_marks(win_title: str, rect: tuple[int, int, int, int]) -> list[dict]:
@@ -81,7 +155,8 @@ def _tree_marks(win_title: str, rect: tuple[int, int, int, int]) -> list[dict]:
             continue  # a paragraph, not a control
         hw, hh = max(2, e.get("w", 8) // 2), max(2, e.get("h", 8) // 2)
         out.append({"x0": cx - hw, "y0": cy - hh, "x1": cx + hw, "y1": cy + hh, "x": cx, "y": cy,
-                    "label": (e.get("name") or "")[:50], "kind": e.get("role", "?"), "via": "tree"})
+                    "label": (e.get("name") or "")[:50], "kind": e.get("role", "?"), "via": "tree",
+                    "act": bool(e.get("actionable"))})
     return out
 
 
@@ -89,7 +164,7 @@ def _ocr_marks(img: PILImage, off: tuple[int, int], win_title: str) -> list[dict
     from rose import jarvis
     boxes = None
     w = jarvis.WATCHER
-    if w.running and not w.paused and w.pending_since is None and w.active_title == win_title and w.source == "ocr":
+    if win_title and w.running and not w.paused and w.pending_since is None and w.active_title == win_title and w.source == "ocr":
         boxes = list(w.boxes)
     if boxes is None:
         gray, scale, digest = jarvis._ocr_input(img.convert("RGB"))
@@ -112,6 +187,13 @@ def _ocr_marks(img: PILImage, off: tuple[int, int], win_title: str) -> list[dict
         out.append({"x0": round(x0), "y0": round(y0), "x1": round(x1), "y1": round(y1), "x": b["sx"], "y": b["sy"],
                     "label": b["text"][:50], "kind": "text", "via": "ocr"})
     return out
+
+
+def _ocr_part(img: PILImage, off: tuple[int, int], area: dict) -> list[dict]:
+    """OCR text marks of one box of the frame."""
+    x0, y0 = max(0, area["x0"] - off[0]), max(0, area["y0"] - off[1])
+    x1, y1 = min(img.width, area["x1"] - off[0]), min(img.height, area["y1"] - off[1])
+    return _ocr_marks(img.crop((x0, y0, x1, y1)), (off[0] + x0, off[1] + y0), "")
 
 
 def _omniparser_marks(img: PILImage, off: tuple[int, int], tree: list[dict], ocr: list[dict]) -> tuple[list[dict], str]:
@@ -197,7 +279,7 @@ def screen_marks(area: Literal["active_window", "monitor", "desktop"] = "active_
     from mcp.server.mcpserver import Image
 
     from rose import jarvis
-    from rose.tools import screenshot
+    from rose.tools import pointer, screenshot
 
     t0 = time.monotonic()
     wins = screenshot._windows_or_none() or []
@@ -221,13 +303,20 @@ def screen_marks(area: Literal["active_window", "monitor", "desktop"] = "active_
         img, off = full.crop((x0, y0, x1, y1)), (x0, y0)
     title = act.get("title", "")
     tree = _tree_marks(title, (off[0], off[1], img.width, img.height))
+    blind = opaque_areas(tree)
+    tree = [m for m in split_containers(tree) if m not in blind]
     named = sum(1 for m in tree if m["label"])
-    ocr = _ocr_marks(img, off, title) if named < 15 else []  # a rich tree already names the text
+    if named < 15:
+        ocr = _ocr_marks(img, off, title)
+    else:  # a rich tree already names the text, except inside large areas it knows nothing about
+        ocr = [m for b in blind[:3] for m in _ocr_part(img, off, b)]
     base = merge([tree, ocr])
     om, om_note = _omniparser_marks(img, off, tree, ocr)
     ic = icon_marks(img, off, merge([base, om]))[:MAX_ICONS] if icons and not om else []
     marks = merge([base, om, ic])
     with _lock:
+        for m in marks:  # what each spot looks like now: click_mark compares before it clicks
+            m["seen"] = pointer._patch((img, off), m["x"], m["y"], SEEN_RADIUS)
         _state.update(marks=marks, window=act.get("id"), title=title, at=time.monotonic(),
                       digest=hashlib.blake2b(img.convert("L").reduce(4).tobytes(), digest_size=8).hexdigest())
     lines = []
@@ -246,9 +335,31 @@ def screen_marks(area: Literal["active_window", "monitor", "desktop"] = "active_
     return out
 
 
+def _still_there(m: dict) -> bool:
+    """The mark's spot shows the same thing as when it was numbered: same pixels, else (hover or focus styling) the
+    same element, or the same text found by a fresh OCR of a small crop."""
+    from rose import clickcheck
+    from rose.tools import input as inp
+    from rose.tools import pointer
+
+    seen = m.get("seen")
+    now = pointer._look(m["x"], m["y"], SEEN_RADIUS) if seen else None
+    if not seen or now is None or clickcheck.area_stable(seen[0], now[0], *now[1], radius=SEEN_RADIUS):
+        return True
+    if m.get("via") == "tree":
+        el = (inp.element_at(m["x"], m["y"]) or {}).get("element") or {}
+        return bool(m["label"]) and (el.get("name") or "")[:50] == m["label"]
+    if not m.get("label"):
+        return False
+    frame, off = pointer._grab_area((m["x"] - 260, m["y"] - 70, 521, 141))
+    words = pointer._norm(m["label"])
+    fresh = clickcheck.relocate_ocr(frame, {"x": m["x"] - off[0], "y": m["y"] - off[1]}, words) if frame else None
+    return fresh is not None and abs(fresh["x"] + off[0] - m["x"]) <= 12 and abs(fresh["y"] + off[1] - m["y"]) <= 6
+
+
 def click_mark(n: int, button: Literal["left", "right", "middle", "none"] = "left", clicks: int = 1) -> str:
     """Click mark n from the last screen_marks (button='none' = hover). Refuses stale marks."""
-    from rose.common import run
+    from rose import sensitive
     from rose.tools import apps
     from rose.tools import input as inp
 
@@ -266,10 +377,17 @@ def click_mark(n: int, button: Literal["left", "right", "middle", "none"] = "lef
         raise ToolError(f"The active window changed (now '{act.get('title', '')[:60]}', marks were for "
                         f"'{title[:60]}'): call screen_marks again. Nothing was clicked.")
     m = marks[n - 1]
+    if button != "none":
+        why = None if m.get("row") else sensitive.reason("click_on_screen", {"target": m["label"]})
+        if why:  # the number alone would hide this from the approval rules, which go by the button's name
+            raise ToolError(f"Mark {n} is '{m['label']}' ({why}): press it with click_on_screen(target="
+                            f"{m['label']!r}), so the approval names it. Nothing was clicked.")
+        if not _still_there(m):
+            raise ToolError(f"What mark {n} pointed at has changed or moved: call screen_marks again. "
+                            "Nothing was clicked.")
     inp._move(m["x"], m["y"])
     what = f"mark {n} ({m['kind']}" + (f" '{m['label']}'" if m["label"] else "") + f") at screen ({m['x']}, {m['y']})"
     if button == "none":
         return f"Moved the mouse to {what}. Not clicked."
-    btn = {"left": "1", "middle": "2", "right": "3"}[button]
-    run(["xdotool", "click", "--repeat", str(max(1, min(clicks, 3))), "--delay", "80", btn])
+    inp._click(button, clicks, at=(m["x"], m["y"]))
     return f"{button.capitalize()}-clicked {what}."

@@ -564,10 +564,11 @@ def phone_call_control(action: Literal["status", "answer", "end", "reject", "mut
         phone._shell("input", "keyevent", "KEYCODE_MUTE")
         return "Toggled the phone's microphone mute."
     from rose.tools import phone_actions as A
-    btn = A._wait_ui(lambda ns: next((n for n in ns if re.search(r"speaker", n["text"] + " " + n["desc"], re.I)), None), 3)
+    btn = A._wait_ui(lambda ns: next((n for n in ns if re.search(r"speaker", n["text"] + " " + n["desc"], re.I)), None), 3, A.QUICK)
     if not btn:
         raise ToolError("No Speaker button on the phone's call screen (open the call screen first).")
-    A._tap(btn)
+    if not A._tap_seen(btn):
+        raise ToolError("The phone screen changed before Speaker was pressed, so it was not pressed. Try again.")
     return "Toggled the phone's speaker."
 
 

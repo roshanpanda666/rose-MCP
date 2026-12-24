@@ -151,7 +151,7 @@ Jarvis mode is a local screen watcher in `rose/jarvis.py`. It is off by default.
 **Clicking**
 
 - While Jarvis is on, `find_on_screen` and `click_on_screen` use the live boxes first (tree boxes, then OCR boxes), then fall back to the usual tree-then-OCR path.
-- Before every click aimed by OCR (not an exact tree box), ROSE does three checks. It flashes a red ring at the target (a shaped, click-through X11 window). It re-locates the text: Jarvis's newest frame, or a fresh OCR of a small crop. If the text moved more than about 2 px, or is gone, the click is cancelled. It also checks two frames taken around the ring: the target area must be stable (not moving or covered by a popup) and textured (not blank).
+- Before every click aimed by OCR (not an exact tree box), ROSE checks the target. The pixels around it must be the ones that were read. If they changed, a fresh OCR of a small crop must find the text at the same spot. If the text moved more than about 3 px, or is gone, the click is cancelled. The target area must also be stable (not moving or covered by a popup) and textured (not blank). A target found in the accessibility tree is checked by asking for its box again. `click_preview_ms` (default 0) flashes a red ring at OCR targets for that long before the click; it used to be fixed at 350 ms.
 - After the click, a downscaled before/after comparison reports one of three outcomes: the clicked control changed, the page changed, or nothing visibly changed (so the click may not have worked). ROSE never retries by itself; the model decides, and destructive steps keep their confirm rules.
 
 **Barge-in**

@@ -10,6 +10,11 @@ tesseract exactly as before.
 Measured on this laptop (BENCHMARKS.md, section 4): full 1920x1080 screen 983 ms vs 1363-1456 ms for tesseract,
 an 800x600 window 323 ms vs 740-852 ms, and 98% vs 91% of the words read correctly on a synthetic UI.
 
+Repeat reads of the same area are incremental: only the parts whose pixels changed since the last read go through
+the models, the other lines are reused exactly as they were read (`_read_lines`). A click that toggles one button in
+a 1900x1040 window then costs ~40-80 ms instead of ~900 ms. The last few frames and their lines stay in memory only,
+for at most KEEP_S seconds, and `forget()` drops them (Jarvis calls it when it pauses or stops).
+
 Models (~6.9 MB) live in ~/rose/models/rapidocr. Nothing is downloaded during a tool call: `fetch_models()`
 (`rose models fetch ocr`) downloads them once. The engine loads lazily on first use (~0.5 s) and stays loaded.
 Text from OCR is screen content: callers keep treating it as untrusted data.
@@ -17,7 +22,9 @@ Text from OCR is screen content: callers keep treating it as untrusted data.
 
 from __future__ import annotations
 
+import re
 import threading
+import time
 from typing import Any
 
 from rose.config import ROSE_HOME, load_config
@@ -99,6 +106,222 @@ def to_tsv(width: int, height: int, lines: list[list[tuple[str, float, tuple[int
     return "\n".join(rows) + "\n"
 
 
+# ---------------- incremental reads ----------------
+
+KEEP_S = 60.0  # forget a frame this long after it was last read
+KEEP_FRAMES = 4  # areas remembered (e.g. two windows and two popups)
+PAD = 10  # px around a change that is read again with it
+MERGE_GAP = 24  # px: changes closer than this (vertically) are read as one part
+MAX_PARTS = 5
+MAX_SHARE = 0.5  # more than this share of the area changed: read it all
+FULL_SIDE = 736  # RapidOCR enlarges images whose short side is below this; parts must get the same enlargement
+
+_frames: dict[tuple, dict] = {}  # image shape -> {"px": array, "lines": [...], "at": time}
+_purge_timer: threading.Timer | None = None
+
+
+def forget() -> None:
+    """Drop every remembered frame and its text."""
+    _frames.clear()
+
+
+def from_parts() -> bool:
+    """The newest frame's text was (partly) kept from earlier reads."""
+    last = next(reversed(_frames.values()), None) if _frames else None
+    return bool(last and last["parts"])
+
+
+def _purge() -> None:
+    """Forget frames not read for KEEP_S; runs by itself, so screen text never lingers after the last read."""
+    global _purge_timer
+    with _lock:
+        now = time.monotonic()
+        for k in [k for k, f in _frames.items() if now - f["at"] >= KEEP_S - 1]:
+            _frames.pop(k, None)
+        _purge_timer = None
+        if _frames:
+            _schedule_purge()
+
+
+def _schedule_purge() -> None:
+    global _purge_timer
+    if _purge_timer is None:
+        _purge_timer = threading.Timer(KEEP_S, _purge)
+        _purge_timer.daemon = True
+        _purge_timer.start()
+
+
+def _run(arr, offset: tuple[int, int] = (0, 0), side: int | None = None) -> list[list[tuple]]:
+    """OCR one image: lines of (word, confidence, (x, y, w, h)) shifted by `offset`. side: enlarge the image until
+    its short side is this long (None = the engine's own rule)."""
+    eng = _get()
+    det = getattr(eng, "text_det", None)
+    old = getattr(det, "limit_side_len", None)
+    if side is not None and old is not None:
+        det.limit_side_len = side
+    try:
+        res = eng(arr, return_word_box=True)
+    finally:
+        if side is not None and old is not None:
+            det.limit_side_len = old
+    if getattr(res, "boxes", ()) is None:
+        return []  # no text at all in this image (word_results then holds a placeholder)
+    ox, oy = offset
+    lines = []
+    found = res.word_results or ()
+    if any(len(item) != 3 for line in found for item in (line or ((),))):
+        # One line without words (a lone symbol) makes RapidOCR leave out the word boxes of every line. That used to
+        # end in an error and the slow tesseract fallback: take the line boxes and share them out over the words.
+        found = [_words_of(t, sc, box) for t, sc, box in zip(res.txts or (), res.scores or (), res.boxes, strict=False)]
+    for line in found:
+        ws = []
+        for word, score, pts in line or ():
+            word = str(word).strip()
+            if not word:
+                continue
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            x0, y0 = min(xs), min(ys)
+            box = (x0, y0, max(1, max(xs) - x0), max(1, max(ys) - y0))
+            for i, (part, (x, y, w, h)) in enumerate(_unglue(arr, word, box)):
+                if i:  # two labels: a line each, so they are never read as one phrase
+                    lines.append(ws)
+                    ws = []
+                ws.append((part, float(score) * 100, (ox + x, oy + y, w, h)))
+        lines.append(ws)
+    return lines
+
+
+_GLUED = re.compile(r"(?<=[a-z])(?=[A-Z])")
+
+
+def _unglue(arr, word: str, box: tuple) -> list[tuple[str, tuple]]:
+    """[(word, box)], or two of them when the engine ran two labels into one word ('chat' and a 'Mute' button beside
+    it: 'chatMute'). Only at a capital after a small letter, and only where the picture has a real gap: a run of
+    columns without any strokes, far wider than the space between letters. 'JavaScript' stays one word."""
+    cuts = [m.start() for m in _GLUED.finditer(word)]
+    if len(cuts) != 1:
+        return [(word, box)]
+    x, y, w, h = box
+    part = arr[max(0, int(y)):int(y + h), max(0, int(x)):int(x + w)]
+    if part.size == 0:
+        return [(word, box)]
+    part = part.astype("int16")
+    inner = part[part.shape[0] // 5: max(1, part.shape[0] * 4 // 5)]  # a button's top and bottom edges are outside
+    flat = inner.max(axis=0) - inner.min(axis=0) < 24  # same colour from top to bottom: background, a button's side
+    if flat.ndim == 2:
+        flat = flat.all(axis=1)
+    runs, start = [], None
+    for i, blank in enumerate([*flat.tolist(), False]):
+        if blank and start is None:
+            start = i
+        elif not blank and start is not None:
+            if start > 0 and i < len(flat):  # not the margins
+                runs.append((i - start, start, i))
+            start = None
+    joined = []
+    for n, a, b in runs:  # a thin line inside the gap is the button's edge, not a letter
+        if joined and a - joined[-1][2] <= 2 and min(n, joined[-1][0]) >= max(3, 0.12 * h):
+            joined[-1] = (b - joined[-1][1], joined[-1][1], b)
+        else:
+            joined.append((n, a, b))
+    runs = sorted(joined, reverse=True)
+    if not runs or runs[0][0] < max(5, 0.3 * h) or (len(runs) > 1 and runs[1][0] * 2 > runs[0][0]):
+        return [(word, box)]
+    _, a, b = runs[0]
+    k = cuts[0]
+    if abs((a + b) / 2 / len(flat) - k / len(word)) > 0.2:  # the gap isn't where the capital is
+        return [(word, box)]
+    return [(word[:k], (x, y, max(1, a), h)), (word[k:], (x + b, y, max(1, w - b), h))]
+
+
+def _words_of(text: str, score: float, box) -> list[tuple]:
+    """The words of an OCR line with boxes estimated from their share of its characters."""
+    text = str(text)
+    x0, x1 = float(min(p[0] for p in box)), float(max(p[0] for p in box))
+    y0, y1 = float(min(p[1] for p in box)), float(max(p[1] for p in box))
+    per, at, out = (x1 - x0) / max(1, len(text)), 0, []
+    for word in text.split():
+        i = text.index(word, at)
+        at = i + len(word)
+        a, b = x0 + i * per, x0 + at * per
+        out.append((word, score, [[a, y0], [b, y0], [b, y1], [a, y1]]))
+    return out
+
+
+def _extent(ws: list[tuple]) -> tuple[float, float, float, float]:
+    return (min(w[2][0] for w in ws), min(w[2][1] for w in ws),
+            max(w[2][0] + w[2][2] for w in ws), max(w[2][1] + w[2][3] for w in ws))
+
+
+def _overlap(a: tuple, b: tuple) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def changed_parts(old, new, lines: list[list[tuple]]) -> list[tuple[int, int, int, int]] | None:
+    """Rectangles to read again: every changed pixel, padded, and grown until no known text line is cut by an edge.
+    [] = nothing changed; None = too much changed (read it all)."""
+    import numpy as np
+
+    diff = old != new
+    if diff.ndim == 3:
+        diff = diff.any(axis=2)
+    rows = np.flatnonzero(diff.any(axis=1))
+    if not len(rows):
+        return []
+    h, w = diff.shape
+    parts = []
+    for run in np.split(rows, np.flatnonzero(np.diff(rows) > MERGE_GAP) + 1):
+        y0, y1 = int(run[0]), int(run[-1]) + 1
+        cols = np.flatnonzero(diff[y0:y1].any(axis=0))
+        parts.append((max(0, int(cols[0]) - PAD), max(0, y0 - PAD), min(w, int(cols[-1]) + 1 + PAD), min(h, y1 + PAD)))
+    if len(parts) > MAX_PARTS:
+        return None
+    boxes = [_extent(ws) for ws in lines if ws]
+    grown = True
+    while grown:  # a line touched by a part is read whole; parts that now meet become one
+        grown = False
+        for i, p in enumerate(parts):
+            for b in boxes:
+                if _overlap(p, b) and not (p[0] <= b[0] and p[1] <= b[1] and p[2] >= b[2] and p[3] >= b[3]):
+                    p = (max(0, min(p[0], int(b[0]) - 4)), max(0, min(p[1], int(b[1]) - 4)),
+                         min(w, max(p[2], int(b[2]) + 5)), min(h, max(p[3], int(b[3]) + 5)))
+                    if p != parts[i]:
+                        parts[i], grown = p, True
+        for i in range(len(parts) - 1, 0, -1):
+            hit = next((j for j in range(i) if _overlap(parts[i], parts[j])), None)
+            if hit is not None:
+                a, b = parts[hit], parts.pop(i)
+                parts[hit], grown = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])), True
+    if sum((p[2] - p[0]) * (p[3] - p[1]) for p in parts) > MAX_SHARE * w * h:
+        return None
+    return parts
+
+
+def _read_lines(arr) -> list[list[tuple]]:
+    """Lines of `arr`, reading only what changed since the last read of an area of this size. Hold _lock."""
+    key = arr.shape
+    prev = _frames.get(key)
+    parts = changed_parts(prev["px"], arr, prev["lines"]) if prev else None
+    mixed = bool(parts) or bool(prev and prev["parts"] and parts is not None)
+    if parts is None:
+        lines = _run(arr)
+    elif not parts:
+        lines = prev["lines"]
+    else:
+        lines = [ws for ws in prev["lines"] if ws and not any(_overlap(_extent(ws), p) for p in parts)]
+        zoom = max(1.0, FULL_SIDE / min(arr.shape[:2]))  # what the full read of this area would use
+        for x0, y0, x1, y1 in parts:
+            side = max(32, round(min(x1 - x0, y1 - y0) * zoom))
+            lines += _run(arr[y0:y1, x0:x1], (x0, y0), side)
+        lines.sort(key=lambda ws: (_extent(ws)[1], _extent(ws)[0]) if ws else (0, 0))
+    _frames.pop(key, None)
+    _frames[key] = {"px": arr, "lines": lines, "at": time.monotonic(), "parts": mixed}
+    while len(_frames) > KEEP_FRAMES:
+        _frames.pop(next(iter(_frames)))
+    _schedule_purge()
+    return lines
+
+
 def tsv(img, prescaled: float = 1.0) -> str | None:
     """RapidOCR on `img` as tesseract TSV, or None (caller falls back to tesseract).
 
@@ -112,21 +335,12 @@ def tsv(img, prescaled: float = 1.0) -> str | None:
             work = img.resize((max(1, round(img.width / prescaled)), max(1, round(img.height / prescaled))))
         import numpy as np
 
-        arr = np.asarray(work.convert("RGB") if work.mode not in ("L", "RGB") else work)
+        arr = np.array(work.convert("RGB") if work.mode not in ("L", "RGB") else work)  # a copy: it is kept
         with _lock:
-            res = _get()(arr, return_word_box=True)
+            read = _read_lines(arr)
         k = prescaled if prescaled > 1 else 1.0
-        lines = []
-        for line in res.word_results or ():
-            ws = []
-            for word, score, pts in line or ():
-                word = str(word).strip()
-                if not word:
-                    continue
-                xs, ys = [p[0] * k for p in pts], [p[1] * k for p in pts]
-                x0, y0 = int(min(xs)), int(min(ys))
-                ws.append((word, float(score) * 100, (x0, y0, max(1, int(max(xs)) - x0), max(1, int(max(ys)) - y0))))
-            lines.append(ws)
+        lines = [[(t, conf, (int(x * k), int(y * k), max(1, int((x + w) * k) - int(x * k)),
+                             max(1, int((y + h) * k) - int(y * k)))) for t, conf, (x, y, w, h) in ws] for ws in read]
         return to_tsv(img.width, img.height, lines)
     except Exception:
         return None

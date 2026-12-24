@@ -29,6 +29,7 @@ class FakeEngine:
 @pytest.fixture
 def rapid(monkeypatch):
     eng = FakeEngine()
+    ocr.forget()  # no frames remembered from another test
     monkeypatch.setattr(ocr, "available", lambda: True)
     monkeypatch.setattr(ocr, "_get", lambda: eng)
     return eng

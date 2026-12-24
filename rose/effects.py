@@ -3,8 +3,8 @@ where the screen visibly changed. With that in the result, Claude needs no follo
 learn whether a click, keypress or window move worked.
 
 How: one small snapshot before the action (active window, window list, a 5-bit thumbnail of the whole screen
-through the fast mss grab, ~35 ms) and one after it (~35 ms, after a short settle; if nothing changed yet, one
-more look a little later for slower apps). The thumbnails are compared on a grid; changed cells are merged into
+through the fast mss grab, ~15-35 ms), then the same look repeated after it until a change shows and the screen is
+still again (0.4 s at most when nothing changes). The thumbnails are compared on a grid; changed cells are merged into
 one box, reported in screen pixels with the window and monitor it falls in. Nothing is saved or logged.
 
 Only the outermost call observes (run_steps reports once for the whole batch). Off with config
@@ -13,6 +13,7 @@ action_effects = false.
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
@@ -23,8 +24,10 @@ ACTIONS = {
     "ui_click", "ui_fill", "focus_window", "open_app", "open_url", "open_path", "close_window", "move_window",
     "arrange_window", "minimize_window", "resize_window", "tile_windows", "workspace",
 }
-SETTLE_S = 0.15  # first look after the action
-LATE_S = 0.35  # nothing changed yet: one more look this much later (page loads, menus that animate in)
+STEP_S = 0.02  # between looks (each look takes ~15-35 ms itself)
+SMALL_S = 0.06  # a small change alone: keep looking this long after the action
+SETTLE_S = 0.15  # still moving this long after the first change (video, animation): describe it as it is
+LATE_S = 0.4  # nothing changed: give up after this long (page loads, menus that animate in)
 GRID = 16  # thumbnail split into GRID x GRID/2 cells for "where did it change"
 CELL_SHARE = 0.02  # a cell counts as changed when this share of its pixels moved
 
@@ -50,6 +53,36 @@ def _thumb():
         return jarvis.visual_evidence(img), off
     except Exception:
         return None, (0, 0)
+
+
+# Where the running action clicked, and what that spot looked like just before the press. The thumbnail is too coarse
+# for a ticked box or a pressed button; a full-resolution look at the clicked spot sees those, in the next frame.
+_spot = threading.local()
+SPOT_RADIUS = 40
+
+
+def note_click(x: int, y: int) -> None:
+    """Called right before a press (after the hover styling showed): remember how the spot looks now."""
+    from rose.tools import pointer
+    try:
+        _spot.before = (x, y, pointer._look(x, y, SPOT_RADIUS))
+    except Exception:
+        _spot.before = None
+
+
+def _spot_changed() -> bool:
+    from rose import clickcheck
+    from rose.tools import pointer
+
+    got = getattr(_spot, "before", None)
+    if not got or got[2] is None:
+        return False
+    x, y, was = got
+    now = pointer._look(x, y, SPOT_RADIUS)
+    return now is not None and not clickcheck.area_stable(was[0], now[0], *now[1], radius=SPOT_RADIUS, share=SPOT_SHARE)
+
+
+SPOT_SHARE = 0.01  # share of the spot's pixels that must differ (a blinking caret is ~0.4%)
 
 
 def snapshot() -> dict:
@@ -127,7 +160,9 @@ def describe(before: dict, after: dict) -> str:
     if closed:
         parts.append("closed " + ", ".join(f'"{(w.get("title") or w.get("app") or "")[:40]}"' for w in closed[:3]))
     box = changed_box(before.get("ev"), after.get("ev"), after.get("off", (0, 0)))
-    if box is None:
+    if box is None and after.get("spot"):
+        parts.append("the clicked spot changed at ({}, {})".format(*after["spot"]))
+    elif box is None:
         parts.append("screen: no visible change")
     else:
         x0, y0, x1, y1, cells = box
@@ -137,14 +172,48 @@ def describe(before: dict, after: dict) -> str:
     return "[after] " + "; ".join(parts) + "."
 
 
+def _windows_key(snap: dict) -> list:
+    return [(w["id"], bool(w.get("active")), w.get("title")) for w in snap.get("wins") or []]
+
+
 def settle_and_describe(before: dict) -> str:
-    time.sleep(SETTLE_S)
-    after = snapshot()
-    if changed_box(before.get("ev"), after.get("ev"), after.get("off", (0, 0))) is None and \
-            [w["id"] for w in after["wins"]] == [w["id"] for w in before.get("wins") or []]:
-        time.sleep(LATE_S)
+    """Look until the action's effect shows and the screen is still again, instead of sleeping a fixed time: done
+    two equal looks after a change (a small change gets SMALL_S: it may be only the pressed button, before the menu
+    or dialog), SETTLE_S after it at most, and LATE_S in total when nothing changes."""
+    start = time.monotonic()
+    first_change = None
+    prev = before
+    while True:
+        time.sleep(STEP_S)
         after = snapshot()
+        now = time.monotonic()
+        off = after.get("off", (0, 0))
+        box = changed_box(before.get("ev"), after.get("ev"), off)
+        windows = _windows_key(before) != _windows_key(after)
+        spot = box is None and not windows and _spot_changed()
+        if box is not None or windows or spot:
+            first_change = first_change or now
+            still = _windows_key(prev) == _windows_key(after) and changed_box(prev.get("ev"), after.get("ev"), off) is None
+            small = not windows and (box is None or box[4] <= 2)
+            if now - first_change >= SETTLE_S or (still and prev is not before and
+                                                  (not small or now - start >= SMALL_S)):
+                break
+        elif now - start >= LATE_S:
+            break
+        prev = after
+    if box is None and _spot_changed():
+        after["spot"] = getattr(_spot, "before", None)[:2]
+    _spot.before = None
     return describe(before, after)
+
+
+def reporting() -> bool:
+    """The running action's result will get an [after] line (outermost call, effects on)."""
+    try:
+        from rose import output
+        return output.depth() == 1 and enabled()
+    except Exception:
+        return False
 
 
 def attach(result: Any, note: str) -> Any:
@@ -173,6 +242,7 @@ def observed(name: str, fn):
         from rose import output
         if output.depth() != 1 or not enabled():
             return fn(*args, **kwargs)
+        _spot.before = None
         before = snapshot()
         result = fn(*args, **kwargs)
         try:

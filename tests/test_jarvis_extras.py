@@ -508,16 +508,18 @@ def test_compare_click_reports_target_body_or_nothing():
 
 def test_click_cancelled_when_target_moved_or_vanished(monkeypatch):
     from rose.tools import pointer
+    monkeypatch.setattr(jarvis, "fast_grab", lambda rect: None)
     monkeypatch.setattr(pointer.screenshot, "_grab_x11", lambda: _label(_screen(), 400, 300))
-    monkeypatch.setattr(jarvis, "show_ring", lambda *a, **k: True)
-    monkeypatch.setattr(clickcheck, "relocate_ocr", lambda img, c, t: {"x": 409, "y": 300})
+    # the spot looked different when OCR read it, so it is located again
+    seen = pointer._patch((_label(_screen(), 400, 300, "Edit"), (0, 0)), 400, 300, pointer.SEEN_RADIUS)
+    monkeypatch.setattr(clickcheck, "relocate_ocr", lambda img, c, t: {"x": c["x"] + 9, "y": c["y"]})
     with pytest.raises(ToolError, match="moved"):
-        pointer._verify_target({"text": "Send", "source": "ocr", "x": 400, "y": 300}, ["send"])
+        pointer._verify_target({"text": "Send", "source": "ocr", "x": 400, "y": 300, "seen": seen}, ["send"])
     monkeypatch.setattr(clickcheck, "relocate_ocr", lambda img, c, t: None)
     with pytest.raises(ToolError, match="isn't there"):
-        pointer._verify_target({"text": "Send", "source": "ocr", "x": 400, "y": 300}, ["send"])
-    monkeypatch.setattr(clickcheck, "relocate_ocr", lambda img, c, t: {"x": 401, "y": 299})
-    pointer._verify_target({"text": "Send", "source": "ocr", "x": 400, "y": 300}, ["send"])  # rounding: fine
+        pointer._verify_target({"text": "Send", "source": "ocr", "x": 400, "y": 300, "seen": seen}, ["send"])
+    monkeypatch.setattr(clickcheck, "relocate_ocr", lambda img, c, t: {"x": c["x"] + 1, "y": c["y"] - 1})
+    pointer._verify_target({"text": "Send", "source": "ocr", "x": 400, "y": 300, "seen": seen}, ["send"])  # rounding: fine
     monkeypatch.setattr(jarvis, "still_there", lambda c, t: False)
     with pytest.raises(ToolError, match="moved"):
         pointer._verify_target({"text": "Send", "source": "jarvis", "x": 400, "y": 300}, ["send"])

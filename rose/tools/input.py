@@ -1,4 +1,4 @@
-"""Mouse and keyboard control via xdotool (X11).
+"""Mouse (XTEST, rose/xinput.py) and keyboard (xdotool) control on X11.
 
 Coordinates default to the most recent screenshot preview (what Claude sees); ROSE converts them
 to real screen pixels. Anything that would press Enter (which sends messages / submits forms in most
@@ -15,6 +15,7 @@ import re
 import time
 from typing import Literal
 
+from rose import xinput
 from rose.common import ToolError, require, run, session_type
 from rose.config import load_config
 from rose.tools import screenshot
@@ -90,10 +91,32 @@ def _to_screen(x: float, y: float, coords: str) -> tuple[int, int]:
 
 
 def _move(sx: int, sy: int) -> None:
-    # No `--sync`: it waits for a pointer-motion event, which never comes if the pointer is already
-    # at (sx, sy), so it would hang until the timeout. Move, then give the server a moment.
-    run(["xdotool", "mousemove", str(sx), str(sy)])
-    time.sleep(0.05)
+    xinput.move(sx, sy)
+
+
+_last_click = -1e9  # monotonic time of ROSE's last click
+HOVER_PAINT_S = 0.024  # the hover styling is on screen by then, so it isn't reported as the click's effect
+CLICK_SETTLE_S = 0.15  # keys wait until this long after a click, so focus has moved to what was clicked
+
+
+def _click(button: str = "left", clicks: int = 1, at: tuple[int, int] | None = None, delay_s: float = 0.08) -> None:
+    """Click at the pointer (at: only if the pointer really is there). Every ROSE click goes through here."""
+    global _last_click
+    from rose import effects
+    if effects.reporting():
+        time.sleep(HOVER_PAINT_S)
+        effects.note_click(*(at or _pointer()))
+    elif at is not None:
+        time.sleep(xinput.HOVER_S)
+    xinput.click(button, max(1, min(clicks, 3)), delay_s, at)
+    _last_click = time.monotonic()
+
+
+def _settle_click() -> None:
+    """Keyboard tools: wait out the rest of CLICK_SETTLE_S after a click (clicks themselves don't wait)."""
+    left = _last_click + CLICK_SETTLE_S - time.monotonic()
+    if left > 0:
+        time.sleep(left)
 
 
 def mouse_click(
@@ -106,17 +129,21 @@ def mouse_click(
     """Click at (x, y), in latest screenshot-preview pixels by default."""
     _check()
     sx, sy = _to_screen(x, y, coords)
-    btn = {"left": "1", "middle": "2", "right": "3"}[button]
     clicks = max(1, min(clicks, 3))
     _move(sx, sy)
-    run(["xdotool", "click", "--repeat", str(clicks), "--delay", "80", btn])
+    _click(button, clicks, at=(sx, sy))
     return f"{button.capitalize()}-clicked x{clicks} at screen ({sx}, {sy})."
 
 
-def mouse_move(x: float, y: float, coords: Literal["screenshot", "screen"] = "screenshot") -> str:
-    """Move the mouse pointer to (x, y) without clicking (hover). Screenshot-preview pixels by default."""
+def mouse_move(x: float, y: float, coords: Literal["screenshot", "screen", "relative"] = "screenshot") -> str:
+    """Move the mouse pointer to (x, y) without clicking (hover). Screenshot-preview pixels by default;
+    coords='relative' nudges it by (x, y) px from where it is."""
     _check()
-    sx, sy = _to_screen(x, y, coords)
+    if coords == "relative":
+        px, py = _pointer()
+        sx, sy = max(0, round(px + x)), max(0, round(py + y))
+    else:
+        sx, sy = _to_screen(x, y, coords)
     _move(sx, sy)
     return f"Moved the mouse to screen ({sx}, {sy}). Not clicked."
 
@@ -131,10 +158,10 @@ def scroll(
     """Scroll at (x, y) by amount notches."""
     _check()
     sx, sy = _to_screen(x, y, coords)
-    btn = {"up": "4", "down": "5", "left": "6", "right": "7"}[direction]
+    wheel = {"up": "up", "down": "down", "left": "left_wheel", "right": "right_wheel"}[direction]
     amount = max(1, min(amount, 25))
     _move(sx, sy)
-    run(["xdotool", "click", "--repeat", str(amount), "--delay", "40", btn])
+    xinput.click(wheel, amount, 0.012, at=(sx, sy))
     return f"Scrolled {direction} {amount} at screen ({sx}, {sy})."
 
 
@@ -235,6 +262,7 @@ def type_text(text: str, confirm: bool = False, window: str = "", verify: bool =
     """Type into the focused field; newlines need confirm=true AND window=. window= focus-verifies the window,
     field= (name/id from ui_list) focuses that field first; refuses if focus isn't on a text field. Reads back."""
     _check()
+    _settle_click()
     newline = "\n" in text or "\r" in text
     if newline and not confirm:
         raise ToolError("This text contains newlines, which press Enter and may send or submit. "
@@ -354,6 +382,7 @@ def press_keys(keys: str, confirm: bool = False, window: str = "") -> str:
     """Press keys xdotool-style ('ctrl+l', 'alt+Tab'; space-separated for several). Enter needs confirm=true.
     window= focus-verifies first."""
     _check()
+    _settle_click()
     presses = keys.split()
     if not presses or len(presses) > 20:
         raise ToolError("Give 1-20 key presses.")
@@ -451,9 +480,8 @@ def click_here(button: Literal["left", "right", "middle"] = "left", clicks: int 
     _check()
     sx, sy = _pointer()
     under = _el_text(element_at(sx, sy))
-    btn = {"left": "1", "middle": "2", "right": "3"}[button]
     clicks = max(1, min(clicks, 3))
-    run(["xdotool", "click", "--repeat", str(clicks), "--delay", "80", btn])
+    _click(button, clicks)
     return f"{button.capitalize()}-clicked x{clicks} at the pointer, screen ({sx}, {sy})" + \
         (f" on {under}." if under else ".")
 
@@ -477,15 +505,5 @@ def mouse_drag(from_x: float = -1, from_y: float = -1, to_x: float = 0, to_y: fl
         tx, ty = c["x"], c["y"]
     else:
         tx, ty = _to_screen(to_x, to_y, coords)
-    btn = {"left": "1", "middle": "2", "right": "3"}[button]
-    _move(fx, fy)
-    run(["xdotool", "mousedown", btn])
-    try:
-        steps = 12  # intermediate moves: many apps only start a drag after the pointer travels a little
-        for i in range(1, steps + 1):
-            run(["xdotool", "mousemove", str(round(fx + (tx - fx) * i / steps)), str(round(fy + (ty - fy) * i / steps))])
-            time.sleep(0.015)
-        time.sleep(0.05)
-    finally:
-        run(["xdotool", "mouseup", btn])  # never leave the button held down
+    xinput.drag((fx, fy), (tx, ty), button)
     return f"Dragged from screen ({fx}, {fy}) to ({tx}, {ty})."

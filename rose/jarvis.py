@@ -445,6 +445,8 @@ class Jarvis:
         self.ocr_at = 0.0
         self.active_title = ""
         self.cache.clear()
+        from rose import ocr
+        ocr.forget()
 
     # ---- control ----
 

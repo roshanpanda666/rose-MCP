@@ -208,14 +208,20 @@ def ui_read(window: str, max_chars: int = 6000, element: str = "") -> dict:
 
 def ui_click(window: str, element: str) -> str:
     """PREFERRED click: press a control by name ("Save") or id ("#0.3.1"). Reports the active window after."""
+    from rose import effects
+    from rose.tools import input as rose_input
+
     out = _call({"op": "click", "window": window, "element": element})
     if "done" in out:
         msg = out["done"]
     else:
         x, y = out["click_at"]  # no accessible action: click its centre
-        run(["xdotool", "mousemove", str(x), str(y)])
-        run(["xdotool", "click", "1"])
+        rose_input._move(x, y)
+        rose_input._click("left", at=(x, y))
         msg = f"Clicked {out['element']} at ({x}, {y})."
+    rose_input._last_click = time.monotonic()  # typing next waits for the focus change; so does click_on_screen
+    if effects.reporting():
+        return msg  # the [after] line names the active window
     time.sleep(0.15)  # let a dialog or window switch land before reporting the active window
     act = _x_active()
     if act:

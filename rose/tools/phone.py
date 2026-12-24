@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from typing import Literal
 
+from rose import phone_fast
 from rose.common import ToolError, launch_detached, require
 from rose.config import ROSE_HOME, load_config
 
@@ -122,6 +123,15 @@ def _pick_serial() -> str | None:
         pick = None if len(ready) == 1 else next((s for s in ready if ":" not in s), ready[0])
     _serial_cache = (now, pick)
     return pick
+
+
+def active_serial() -> str:
+    """The connected phone's adb serial ("" when none)."""
+    _ensure_server()
+    pick = _pick_serial()
+    if pick == NO_PHONE:
+        return ""
+    return pick or next(iter(_ready_serials()), "")
 
 
 def _read_last() -> dict:
@@ -373,6 +383,10 @@ def keepalive() -> dict:
     return st
 
 
+# adb shell commands that change what is on the screen, and those that open an app (see phone_fast.acted)
+SCREEN_CHANGE = re.compile(r"\b(am start|monkey|cmd statusbar|input (tap|swipe|text|keyevent))\b")
+LAUNCH = re.compile(r"\b(am start|monkey)\b")
+
 DEVICE_GONE = ("no devices", "device offline", "not found")
 
 
@@ -400,6 +414,8 @@ def _adb(*args: str, timeout: float = 20, binary: bool = False, _retry: bool = T
         cmd = ["adb", "-s", serial, *args]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        if args[:1] == ("shell",) and SCREEN_CHANGE.search(line := " ".join(args[1:])):
+            phone_fast.acted(launch=bool(LAUNCH.search(line)))
     except subprocess.TimeoutExpired:
         _serial_cache = None
         raise ToolError("The phone didn't answer in time (is it awake and still connected?).") from None
@@ -407,6 +423,9 @@ def _adb(*args: str, timeout: float = 20, binary: bool = False, _retry: bool = T
         err = (p.stderr or p.stdout).decode(errors="replace").strip()
         if any(s in err for s in DEVICE_GONE):
             return _gone(args, timeout, binary, _retry)
+        if "more than one device" in err and _retry:  # a second link to the phone came up: adb ran nothing, so
+            _serial_cache = None  # pick one of them and run it now
+            return _adb(*args, timeout=timeout, binary=binary, _retry=False)
         raise ToolError(f"adb {args[0]} failed: {err[-300:] or 'no output'}")
     return p.stdout if binary else p.stdout.decode(errors="replace").strip()
 
@@ -474,8 +493,7 @@ def _screen_labels() -> str:
     """The phone screen as text (screen tree labels, '*' = tappable), or '' when the tree has nothing."""
     from rose.tools import phone_actions
     try:
-        phone_actions._awake()
-        nodes = [n for n in phone_actions._ui() if n["text"] or n["desc"]]
+        nodes = [n for n in phone_actions._screen(wake=True) if n["text"] or n["desc"]]
     except Exception:
         return ""
     lines, seen = [], set()
@@ -493,13 +511,19 @@ def phone_screenshot(include_image: bool = False) -> list | str:
     =true adds a preview image (phone_tap/phone_swipe coordinates are in it); the image is also sent when the
     screen has no readable labels."""
     global _last
-    from mcp.server.mcpserver import Image
     from PIL import Image as PILImage
 
     if not include_image:
         labels = _screen_labels()
         if labels:
             return "Phone screen (screen tree; * = tappable, tap with phone_click_text):\n" + labels
+    try:  # scaled down on the phone: about a quarter of the bytes
+        full_w, full_h, jpeg = phone_fast.shot(PREVIEW_SIDE)
+        w, h = PILImage.open(BytesIO(jpeg)).size
+        _last = _Map(full_w / w, w, h)
+        return _screenshot_result(full_w, full_h, jpeg)
+    except (phone_fast.Unavailable, OSError):
+        pass
     png = screencap()
     try:
         img = PILImage.open(BytesIO(png)).convert("RGB")
@@ -510,8 +534,20 @@ def phone_screenshot(include_image: bool = False) -> list | str:
     _last = _Map(full_w / img.width, img.width, img.height)
     buf = BytesIO()
     img.save(buf, format="JPEG", quality=75)
-    return [f"Phone screen {full_w}x{round(img.height * _last.scale)}; preview {img.width}x{img.height} "
-            f"(1 preview px = {_last.scale:.3f} phone px).", Image(data=buf.getvalue(), format="jpeg")]
+    return _screenshot_result(full_w, round(img.height * _last.scale), buf.getvalue())
+
+
+def _screenshot_result(full_w: int, full_h: int, jpeg: bytes) -> list:
+    from mcp.server.mcpserver import Image
+    return [f"Phone screen {full_w}x{full_h}; preview {_last.width}x{_last.height} "
+            f"(1 preview px = {_last.scale:.3f} phone px).", Image(data=jpeg, format="jpeg")]
+
+
+def _input_tap(x: int, y: int) -> None:
+    try:
+        phone_fast.tap(x, y)
+    except phone_fast.Unavailable:
+        _shell("input", "tap", str(x), str(y))
 
 
 def _to_phone(x: float, y: float, coords: str) -> tuple[int, int]:
@@ -527,7 +563,7 @@ def _to_phone(x: float, y: float, coords: str) -> tuple[int, int]:
 def phone_tap(x: float, y: float, coords: Literal["screenshot", "phone"] = "screenshot") -> str:
     """Tap the phone screen at (x, y) (latest phone_screenshot pixels by default)."""
     px, py = _to_phone(x, y, coords)
-    _shell("input", "tap", str(px), str(py))
+    _input_tap(px, py)
     return f"Tapped the phone at ({px}, {py})."
 
 
@@ -573,6 +609,10 @@ def phone_type(text: str) -> str:
     return f"Typed {len(text)} characters on the phone."
 
 
+KEYCODES = {"KEYCODE_BACK": 4, "KEYCODE_HOME": 3, "KEYCODE_APP_SWITCH": 187, "KEYCODE_VOLUME_UP": 24,
+            "KEYCODE_VOLUME_DOWN": 25, "KEYCODE_POWER": 26}  # android.view.KeyEvent
+
+
 def phone_key(key: Literal["back", "home", "recents", "enter", "volume_up", "volume_down", "power"],
               confirm: bool = False) -> str:
     """Press a phone key. enter (may send/submit) needs confirm=true."""
@@ -581,7 +621,12 @@ def phone_key(key: Literal["back", "home", "recents", "enter", "volume_up", "vol
     code = {"back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "recents": "KEYCODE_APP_SWITCH",
             "enter": "KEYCODE_ENTER", "volume_up": "KEYCODE_VOLUME_UP", "volume_down": "KEYCODE_VOLUME_DOWN",
             "power": "KEYCODE_POWER"}[key]
-    _shell("input", "keyevent", code)
+    try:
+        if key == "enter":  # may send something: only ever by the one long-tested route
+            raise phone_fast.Unavailable
+        phone_fast.key(KEYCODES[code])
+    except phone_fast.Unavailable:
+        _shell("input", "keyevent", code)
     return f"Pressed {key} on the phone."
 
 

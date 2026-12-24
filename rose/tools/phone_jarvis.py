@@ -230,17 +230,19 @@ def _ocr_nodes() -> list[dict]:
     return out
 
 
-def read_nodes() -> list[dict] | None:
-    """The phone screen's nodes through Portal while phone Jarvis is on; None = use uiautomator (off, or Portal
-    didn't answer: the caller's old path still works)."""
+def read_nodes(nodes: list[dict] | None = None) -> list[dict] | None:
+    """The phone screen's nodes while phone Jarvis is on; None = use uiautomator (off, or Portal didn't answer: the
+    caller's old path still works). nodes: what the kept-open helper already read (rose/phone_fast.py, about 10x
+    faster than a Portal query); a screen without text still gets its OCR here."""
     if not is_on():
         return None
     try:
-        res = _query("a11y_tree_full")
-        if res.get("status") != "success":
-            return None
-        result = res.get("result")
-        nodes = _nodes_from_tree(json.loads(result) if isinstance(result, str) else result)
+        if nodes is None:
+            res = _query("a11y_tree_full")
+            if res.get("status") != "success":
+                return None
+            result = res.get("result")
+            nodes = _nodes_from_tree(json.loads(result) if isinstance(result, str) else result)
     except (ToolError, ValueError, TypeError):
         return None
     if sum(1 for n in nodes if n["text"] or n["desc"]) < OCR_MIN_LABELS:

@@ -116,9 +116,10 @@ def _view(url: str, pkg: str = "") -> None:
 
 
 def _labels(pkg: str = "", min_len: int = 2, limit: int = 40) -> list[str]:
-    """Visible texts on the phone screen top to bottom (deduplicated), optionally only from one app."""
+    """Visible texts on the phone screen top to bottom (deduplicated), optionally only from one app. Waits for a page
+    that is still loading (A.CALM)."""
     seen, out = set(), []
-    for n in sorted(A._ui(), key=lambda n: (n["y"], n["x"])):
+    for n in sorted(A._screen(still=A.CALM), key=lambda n: (n["y"], n["x"])):
         if pkg and n["pkg"] != pkg:
             continue
         for s in (n["text"], n["desc"]):
@@ -134,11 +135,13 @@ def _wait_pkg(pkg: str, seconds: float = 10, min_labels: int = 3):
     def ok(nodes):
         mine = [n for n in nodes if n["pkg"] == pkg and (n["text"] or n["desc"])]
         return nodes if len(mine) >= min_labels else None
-    return A._wait_ui(ok, seconds)
+    return A._wait_ui(ok, seconds, A.QUICK)
 
 
-def _tap_label(labels: tuple[str, ...], pkg: str = "", seconds: float = 6, contains: bool = False) -> str:
-    """Tap the first node whose text/desc equals (or contains) one of `labels`; '' if none appeared."""
+def _tap_label(labels: tuple[str, ...], pkg: str = "", seconds: float = 6, contains: bool = False,
+               still: tuple[int, int] | None = None) -> str:
+    """Tap the first node whose text/desc equals (or contains) one of `labels`; '' if none appeared.
+    still=A.QUICK: fast reads and taps. Only for labels that send, call, save or change nothing (see A._wait_checked)."""
     want = tuple(x.lower() for x in labels)
 
     def find(nodes):
@@ -149,11 +152,16 @@ def _tap_label(labels: tuple[str, ...], pkg: str = "", seconds: float = 6, conta
                 if s and (s in want or (contains and any(w in s for w in want))):
                     return n
         return None
-    n = A._wait_ui(find, seconds)
-    if not n:
-        return ""
-    A._tap(n)
-    return (n["text"] or n["desc"]).strip()
+    end = time.monotonic() + seconds
+    while n := A._wait_ui(find, max(0.0, end - time.monotonic()), still):
+        if not still:
+            A._tap(n)
+        elif not A._tap_seen(n):  # it moved after the read: look again
+            if time.monotonic() > end:
+                break
+            continue
+        return (n["text"] or n["desc"]).strip()
+    return ""
 
 
 def _resolve(who: str) -> tuple[str, str]:
@@ -250,14 +258,29 @@ def m_call(who="", **_):
 
 @macro("comms", "who", "WhatsApp video call", "starts a WhatsApp video call")
 def m_video_call(who="", **_):
+    t0 = time.monotonic()
     name, number = A._whatsapp_recipient(_who(who), "video_call")
     A._awake()
     _whatsapp_chat(name, number)
-    time.sleep(0.8)
-    if not _tap_label(("video call",), PKG["whatsapp"], 10):
+
+    def button(nodes, labels=("video call",)):
+        return next((n for n in nodes if n["pkg"] == PKG["whatsapp"]
+                     and {n["text"].strip().lower(), n["desc"].strip().lower()} & set(labels)), None)
+
+    def sure(nodes):  # the right person's chat, not the one that was open before
+        return button(nodes) if A._chat_is(nodes, name) else None
+
+    def dialog(nodes):  # "Start video call?", if any; never the chat's own button a second time
+        return None if A._chat_header(nodes) else button(nodes, ("call", "start call", "video call"))
+
+    hit = A._wait_checked(sure, button, 10)
+    if not hit:
         raise ToolError(f"The WhatsApp chat with {name} opened but had no Video call button. No call started.")
-    _tap_label(("call", "start call", "video call"), PKG["whatsapp"], 2.5)  # "Start video call?" dialog, if any
-    return f"Video calling {name} ({number}) on WhatsApp."
+    A._tap_checked(hit, sure, "Video call")
+    hit = A._wait_ui(dialog, 2.5, A.QUICK)
+    if hit:
+        A._tap_checked(hit, dialog, "Start call")
+    return f"Video calling {name} ({number}) on WhatsApp. {A._took(t0)}"
 
 
 @macro("comms", "who?", "unread WhatsApp messages (all chats, or one person)")
@@ -404,6 +427,7 @@ def _wa_send(name: str, number: str, message: str) -> str:
        "sends a YouTube link on WhatsApp")
 def m_youtube_share(who="", query="", **_):
     from rose.tools.laptop_macros import first_youtube_result
+    t0 = time.monotonic()
     q = _need(query, "query (what to find on YouTube)")
     name, number = A._whatsapp_recipient(_who(who), "youtube_share")  # a bad contact fails before any search
     try:
@@ -415,13 +439,14 @@ def m_youtube_share(who="", query="", **_):
     url = f"https://youtu.be/{vid}"
     title = _clean(title, 120)
     _wa_send(name, number, f"{title}\n{url}" if title else url)
-    return f"Sent {name} ({number}) on WhatsApp: \"{title or 'YouTube video'}\" {url}"
+    return f"Sent {name} ({number}) on WhatsApp: \"{title or 'YouTube video'}\" {url} {A._took(t0)}"
 
 
 @macro("comms", "query, who, mode=text|voice", "web-search something and send the best link + one-line summary "
        "to someone on WhatsApp (mode=voice: summary as a voice note in Rose's voice, then the link)",
        "sends a web link on WhatsApp")
 def m_web_share(who="", query="", mode="", **_):
+    t0 = time.monotonic()
     q = _need(query, "query (what to search for)")
     m = (mode or "text").strip().lower()
     if m not in ("text", "voice"):
@@ -435,9 +460,9 @@ def m_web_share(who="", query="", mode="", **_):
         if not note.startswith("Sent "):  # unsure whether the note went: don't stack a link on top of it
             return f"{note} The link was not sent: {url}"
         _wa_send(name, number, f"{title}\n{url}")
-        return f"Sent {name} ({number}) on WhatsApp a voice note (\"{spoken[:160]}\") and the link: \"{title}\" {url}"
+        return f"Sent {name} ({number}) on WhatsApp a voice note (\"{spoken[:160]}\") and the link: \"{title}\" {url} {A._took(t0)}"
     _wa_send(name, number, "\n".join(x for x in (title, summary, url) if x))
-    return f"Sent {name} ({number}) on WhatsApp: \"{title}\" {url}" + (f" ({summary})" if summary else "")
+    return f"Sent {name} ({number}) on WhatsApp: \"{title}\" {url}" + (f" ({summary})" if summary else "") + f" {A._took(t0)}"
 
 
 @macro("comms", "", "missed calls (newest 10, with contact names)")
@@ -494,7 +519,7 @@ def m_youtube_play(query="", **_):
         vids = [n for n in nodes if n["pkg"] == PKG["youtube"] and n["desc"] and _YT_VIDEO.search(n["desc"])
                 and "shorts" not in n["desc"].lower() and "sponsored" not in n["desc"].lower()]
         return min(vids, key=lambda n: n["y"]) if vids else None
-    v = A._wait_ui(first, 10)
+    v = A._wait_ui(first, 10, A.CALM)
     if not v:
         return f"Opened YouTube results for '{q}' (couldn't spot a video to tap; pick one on the phone)."
     A._tap(v)
@@ -608,7 +633,7 @@ def m_eta_to(query="", mode="", **_):
     def times(nodes):
         hits = [n for n in nodes if n["pkg"] == PKG["maps"] and _DURATION.search(n["text"] or n["desc"])]
         return hits or None
-    hits = A._wait_ui(times, 12)
+    hits = A._wait_ui(times, 12, A.CALM)
     if not hits:
         return f"Opened directions to {dest} in Maps; no travel time showed yet (check the phone)."
     lines = []
@@ -626,7 +651,6 @@ def m_nearby(query="", **_):
     _view(f"geo:0,0?q={quote(q)}", PKG["maps"])
     time.sleep(1.5)
     _wait_pkg(PKG["maps"], 10, min_labels=6)
-    time.sleep(1.0)
     return {"query": q, "maps_shows": _labels(PKG["maps"], min_len=3, limit=30)}
 
 
@@ -643,7 +667,7 @@ def m_google_reviews(query="", **_):
     def rated(nodes):
         return nodes if any(n["pkg"] == PKG["maps"] and _RATING.search((n["text"] or n["desc"]).strip())
                             for n in nodes) else None
-    nodes = A._wait_ui(rated, 12)
+    nodes = A._wait_ui(rated, 12, A.CALM)
     if not nodes:
         return f"Opened {place} in Maps; no rating showed (maybe several results: give a more exact name)."
     labels = _labels(PKG["maps"], min_len=2, limit=60)
@@ -654,7 +678,7 @@ def m_google_reviews(query="", **_):
         A._tap(star)
         time.sleep(1.5)
     reviews: list[str] = []
-    if _tap_label(("reviews",), PKG["maps"], 5):
+    if _tap_label(("reviews",), PKG["maps"], 5, still=A.QUICK):
         time.sleep(2.0)
         reviews = _review_texts(_labels(PKG["maps"], min_len=2, limit=80))
         if len(reviews) < 4:
@@ -815,11 +839,11 @@ def m_set_timer(value="", text="", **_):
 def m_stopwatch(**_):
     A._awake()
     _start("-a", "android.intent.action.SHOW_ALARMS", "-p", PKG["clock"])
-    time.sleep(1.0)
-    if not _tap_label(("stopwatch",), PKG["clock"], 6):
+    A._pause(1.0)
+    if not _tap_label(("stopwatch",), PKG["clock"], 6, still=A.QUICK):
         raise ToolError("The Clock app opened but its Stopwatch tab didn't show.")
-    time.sleep(0.6)
-    started = _tap_label(("start",), PKG["clock"], 4)
+    A._pause(0.6)
+    started = _tap_label(("start",), PKG["clock"], 4, still=A.QUICK)
     return "Stopwatch started on the phone." if started else "Opened the stopwatch (it may already be running)."
 
 
@@ -1095,7 +1119,6 @@ def m_amazon_cart_summary(**_):
     _view("https://www.amazon.in/gp/cart/view.html", PKG["amazon"])
     time.sleep(2.0)
     _wait_pkg(PKG["amazon"], 12, min_labels=8)
-    time.sleep(1.0)
     return {"cart_page": [s for s in _labels(PKG["amazon"], min_len=3, limit=70)
                           if not re.fullmatch(r"(back|search|menu|home|cart|\d+)", s, re.I)][:40]}
 
@@ -1107,7 +1130,6 @@ def m_amazon_search(query="", **_):
     _view(f"https://www.amazon.in/s?k={quote_plus(q)}", PKG["amazon"])
     time.sleep(2.0)
     _wait_pkg(PKG["amazon"], 12, min_labels=8)
-    time.sleep(1.0)
     return {"query": q, "results_page": _labels(PKG["amazon"], min_len=3, limit=50)}
 
 

@@ -16,6 +16,12 @@ Requests:
   {"op": "here", "chars": 240}                          -> active window + focused element: role, name,
                                                            screen box, text around the caret, selection
   {"op": "census", "limit": 40}                         -> every app: pid, window count, node count
+  {"op": "names", "all": false, "containers": false}    -> names of the showing elements (index = position)
+  {"op": "locate", "gen": 3, "idx": [4, 17]}            -> role and screen box, now, of those elements
+
+Speed: every D-Bus call costs the app ~40 us, so the calls are what counts. `showing()` gets all visible elements
+in ONE call (Collection.GetMatches runs inside the app) instead of a walk with several calls per element, and
+names + locate read positions only for the elements that matched.
 """
 
 import json
@@ -48,6 +54,15 @@ def _apps(desk):
         app = desk.get_child_at_index(i)
         if app is not None and _name(app).lower() not in SKIP_APPS:
             yield app
+
+
+def _no_positions(app):
+    """GTK 4 can't say where its elements are: every screen position is 0,0 and the window ones miss the padding.
+    Such an app counts as having no boxes, so the caller finds the target with OCR instead of clicking a corner."""
+    try:
+        return app.get_toolkit_name().upper() == "GTK" and app.get_toolkit_version().startswith("4.")
+    except Exception:
+        return False
 
 
 def _role(a):
@@ -164,6 +179,66 @@ def walk(node, path, out, limit, depth=0, visible_only=False):
         walk(c, p, out, limit, depth + 1, visible_only)
 
 
+# Unnamed layout boxes. Left out of the first name lookup: they are half of a web page's elements, and a named one
+# only repeats the label of the control inside it.
+CONTAINERS = ("section", "panel", "filler", "table row", "document web", "document frame", "scroll pane",
+              "split pane", "layered pane", "internal frame", "landmark", "table", "list", "tree", "frame")
+_ROLE_IDS = {}
+
+
+def _role_ids(names):
+    """AT-SPI role numbers for role names (looked up once)."""
+    if not _ROLE_IDS:
+        for i in range(int(Atspi.Role.LAST_DEFINED)):
+            try:
+                _ROLE_IDS.setdefault(Atspi.role_get_name(Atspi.Role(i)), Atspi.Role(i))
+            except Exception:
+                continue
+    return [_ROLE_IDS[n] for n in names if n in _ROLE_IDS]
+
+
+def matches(w, roles=(), exclude=(), showing=True, limit=5000):
+    """Elements under `w` in document order from one Collection.GetMatches call, or None when the app doesn't
+    support it (the caller walks the tree). roles: only these; exclude: none of these."""
+    T = Atspi.CollectionMatchType
+    try:
+        if w.get_collection_iface() is None:
+            return None
+        ids = _role_ids(roles or exclude)
+        states = Atspi.StateSet.new([Atspi.StateType.SHOWING] if showing else [])
+        rule = Atspi.MatchRule.new(states, T.ALL, {}, T.ALL, ids, T.NONE if exclude else (T.ANY if ids else T.ALL),
+                                   [], T.ALL, False)
+        got = Atspi.Collection.get_matches(w, rule, Atspi.CollectionSortOrder.CANONICAL, limit, True)
+        return [n for n in got if n is not None]
+    except Exception:
+        return None
+
+
+def showing(w, exclude=()):
+    """Every visible element of a window. GetMatches; a tree walk when that isn't supported or finds nothing (some
+    toolkits answer it with an empty list)."""
+    got = matches(w, exclude=exclude)
+    if got:
+        return got
+    nodes = []
+    walk(w, "", nodes, 4000, visible_only=True)
+    return [n for _, n in nodes if _states(n).get("showing", True) and not (exclude and _role(n) in exclude)]
+
+
+def path_of(root, node):
+    """The '0.3.1' path of `node` under `root` (as walk builds it), or None if it isn't there."""
+    parts = []
+    try:
+        while node is not None and node != root:
+            if len(parts) > 60:
+                return None
+            parts.append(str(node.get_index_in_parent()))
+            node = node.get_parent()
+    except Exception:
+        return None
+    return ".".join(reversed(parts)) if node is not None and parts and "-1" not in parts else None
+
+
 def by_path(root, path):
     node = root
     for part in path.split("."):
@@ -180,9 +255,17 @@ def resolve(root, element, any_role=False):
         if not path or not all(p.isdigit() for p in path.split(".")):
             raise LookupError(f"Bad element id '{element}'.")
         return path, by_path(root, path)
+    e = element.lower().strip()
+    # Fast path: exactly one visible control with exactly this name. Anything else (part of a name, several,
+    # hidden ones) goes through the full search below, so ambiguity is judged as before.
+    if e and not any_role:
+        same = [n for n in matches(root, roles=ACTIONABLE | TEXTUAL) or () if _name(n).lower() == e]
+        if len(same) == 1:
+            path = path_of(root, same[0])
+            if path is not None:
+                return path, same[0]
     nodes = []
     walk(root, "", nodes, 5000)
-    e = element.lower().strip()
     ok_role = (lambda n: True) if any_role else (lambda n: _role(n) in ACTIONABLE or _role(n) in TEXTUAL)
     exact = [(p, n) for p, n in nodes if _name(n).lower() == e and ok_role(n)]
     part = [(p, n) for p, n in nodes if e in _name(n).lower() and ok_role(n)]
@@ -306,7 +389,7 @@ def do_click(req):
         Atspi.Action.do_action(n, idx)
         return {"done": f"{names[idx]} on {_role(n)} '{_name(n)}' ({path}) in {title}"}
     ext = n.get_extents(Atspi.CoordType.SCREEN)
-    if ext.width <= 0:
+    if ext.width <= 0 or _no_positions(n.get_application()):
         raise LookupError("Element has no action and no position; can't click it.")
     return {"click_at": [ext.x + ext.width // 2, ext.y + ext.height // 2], "element": f"{_role(n)} '{_name(n)}' ({path})"}
 
@@ -543,43 +626,92 @@ def do_at(req):
     return {"element": None}
 
 
+def _target_windows(req):
+    """[(app, window)]: every window on screen with "all", else the active one (or `window`)."""
+    if not req.get("all"):
+        return list(_active_windows(req.get("window", "")))[:1]
+    wins = []
+    for app in _apps(Atspi.get_desktop(0)):
+        for j in range(app.get_child_count()):
+            w = app.get_child_at_index(j)
+            if w is not None and _states(w).get("showing"):  # not minimized, e.g. a player on the other monitor
+                wins.append((app, w))
+    return wins
+
+
 def do_boxes(req):
-    """Named, showing elements of the active window (or `window`) with their screen centre, for click_on_screen."""
-    if req.get("all"):  # every window that is on screen (not minimized), e.g. a player on the other monitor
-        desk = Atspi.get_desktop(0)
-        wins = []
-        for app in _apps(desk):
-            for j in range(app.get_child_count()):
-                w = app.get_child_at_index(j)
-                if w is not None and _states(w).get("showing"):
-                    wins.append((app, w))
-    else:
-        wins = list(_active_windows(req.get("window", "")))[:1]
-    if not wins:
-        return {"elements": []}
+    """Named, showing elements of the active window (or `window`) with their screen centre (marks, Jarvis)."""
     out = []
-    for app, w in wins:
+    for app, w in _target_windows(req):
         out += _boxes_of(app, w, req.get("unnamed", False))
     return {"elements": out}
 
 
+def _box(n):
+    """(centre x, centre y, w, h) on screen, or None for something too small to click."""
+    try:
+        e = n.get_extents(Atspi.CoordType.SCREEN)
+    except Exception:
+        return None
+    if e.width < 4 or e.height < 4:
+        return None
+    return e.x + e.width // 2, e.y + e.height // 2, e.width, e.height
+
+
 def _boxes_of(app, w, unnamed=False):
-    nodes = []
-    walk(w, "", nodes, 4000, visible_only=True)
+    title = _name(w)[:60]
     out = []
-    for p, n in nodes:
+    if _no_positions(app):
+        return out
+    for n in showing(w):
         nm = _name(n)
-        if len(nm) > 120 or (not nm and not (unnamed and _role(n) in ACTIONABLE)):
+        if len(nm) > 120 or (not nm and not unnamed):
             continue
-        try:
-            ext = n.get_extents(Atspi.CoordType.SCREEN)
-        except Exception:
+        role = _role(n)
+        if not nm and role not in ACTIONABLE:
             continue
-        if ext.width < 4 or ext.height < 4 or not _states(n).get("showing", True):
-            continue
-        out.append({"id": "#" + p, "role": _role(n), "name": nm, "x": ext.x + ext.width // 2, "y": ext.y + ext.height // 2,
-                    "w": ext.width, "h": ext.height, "actionable": _role(n) in ACTIONABLE, "window": _name(w)[:60]})
+        b = _box(n)
+        if b is not None:
+            out.append({"role": role, "name": nm, "x": b[0], "y": b[1], "w": b[2], "h": b[3],
+                        "actionable": role in ACTIONABLE, "window": title})
     return out
+
+
+_NAMED = {"gen": 0, "nodes": []}  # the elements of the last `names` reply, for `locate`
+
+
+def do_names(req):
+    """Names of the visible elements of the active window (or all windows), by index. The caller picks the ones it
+    wants and asks `locate` for just those. containers=true: layout boxes as well."""
+    names, nodes, wins = [], [], []
+    for app, w in _target_windows(req):
+        if _no_positions(app):
+            continue
+        k = len(wins)
+        wins.append(_name(w)[:60])
+        for n in showing(w, exclude=() if req.get("containers") else CONTAINERS):
+            nm = _name(n)
+            if nm and len(nm) <= 120:
+                names.append(nm)
+                nodes.append((n, k))
+    _NAMED.update(gen=_NAMED["gen"] + 1, nodes=nodes, wins=wins)
+    return {"gen": _NAMED["gen"], "names": names}
+
+
+def do_locate(req):
+    """Role and current screen box of elements from the last `names` reply (gone or hidden ones are left out)."""
+    if req.get("gen") != _NAMED["gen"]:
+        raise LookupError("STALE: the element list was replaced; ask for names again.")
+    out = []
+    for i in req["idx"]:
+        n, k = _NAMED["nodes"][i]
+        b = _box(n)
+        if b is None or not _states(n).get("showing", False):
+            continue
+        role = _role(n)
+        out.append({"i": i, "role": role, "name": _name(n), "x": b[0], "y": b[1], "w": b[2], "h": b[3],
+                    "actionable": role in ACTIONABLE, "window": _NAMED["wins"][k]})
+    return {"elements": out}
 
 
 def _count(node, limit, depth=0):
@@ -618,7 +750,7 @@ def do_census(req):
 
 
 OPS = {"list": do_list, "read": do_read, "click": do_click, "set_text": do_set_text, "focus": do_focus,
-       "focused": do_focused, "boxes": do_boxes, "here": do_here, "at": do_at, "census": do_census}
+       "focused": do_focused, "boxes": do_boxes, "names": do_names, "locate": do_locate, "here": do_here, "at": do_at, "census": do_census}
 
 
 def handle(req):

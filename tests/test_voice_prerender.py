@@ -126,7 +126,7 @@ def test_approved_send_uses_cached_clip(ph, monkeypatch, kokoro):
     monkeypatch.setattr(W, "inbox_group", lambda who: None)
     monkeypatch.setattr(W, "inbox_contact", lambda who: None)
     monkeypatch.setattr(W, "note_sent", lambda *a: None)
-    monkeypatch.setattr(A, "_wait_ui", lambda seen, t: True)
+    monkeypatch.setattr(A, "_see_voice_note", lambda *a: True)
     pushed = []
     monkeypatch.setattr(G, "_push_audio", lambda data, ext="mp3": pushed.append(data) or "content://m/7")
     args = {"who": "rahul sharma", "text": "on my way"}
@@ -147,7 +147,7 @@ def _send_stubs(monkeypatch):
     monkeypatch.setattr(W, "inbox_group", lambda who: None)
     monkeypatch.setattr(W, "inbox_contact", lambda who: None)
     monkeypatch.setattr(W, "note_sent", lambda *a: None)
-    monkeypatch.setattr(A, "_wait_ui", lambda seen, t: True)
+    monkeypatch.setattr(A, "_see_voice_note", lambda *a: True)
     pushed = []
     monkeypatch.setattr(G, "_push_audio", lambda data, ext="mp3": pushed.append(data) or "content://m/7")
     return pushed

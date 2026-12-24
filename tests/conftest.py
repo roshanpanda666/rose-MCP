@@ -38,6 +38,23 @@ def _quiet(monkeypatch, tmp_path_factory):
 
     monkeypatch.setattr(rose.talk, "DB_PATH", tmp_path_factory.mktemp("talk") / "talk.db")
     monkeypatch.setattr(rose.talk, "refresh_async", lambda *a, **k: None)
+    import rose.xinput  # tests never move or press the real mouse (they may run on a live desktop)
+
+    monkeypatch.setattr(rose.xinput, "move", lambda x, y: True)
+    monkeypatch.setattr(rose.xinput, "click", lambda *a, **k: None)
+    monkeypatch.setattr(rose.xinput, "drag", lambda *a, **k: None)
+    import rose.phone_fast  # tests never start the helper on a real phone; those that need it fake _start
+
+    def no_phone():
+        raise rose.phone_fast.Unavailable("tests")
+
+    monkeypatch.setattr(rose.phone_fast, "_start", no_phone)
+    monkeypatch.setattr(rose.phone_fast, "_link", None)
+    monkeypatch.setattr(rose.phone_fast, "_retry_at", 0.0)
+    monkeypatch.setattr(rose.phone_fast, "_acted", None)
+    monkeypatch.setattr(rose.phone_fast, "_launched", float("-inf"))
+    import rose.tools.phone_actions
+    monkeypatch.setattr(rose.tools.phone_actions, "_notes_sent", {})
     import rose.tools.forge
     import rose.tools.motion
     import rose.tools.power

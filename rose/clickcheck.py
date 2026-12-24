@@ -3,10 +3,10 @@
 Ported in idea from Open Skydive: desktop/capture.mjs inspectTarget / compareEvidence and desktop/ocr.mjs
 verifyOcrClick.
 
-Before the click: the target is re-located (Jarvis: its newest frame; plain OCR: a fresh OCR of a small crop)
-and the click is cancelled if it moved more than ~2 px (OCR rounding allowed), and the target area is checked
-in two frames taken around the preview ring: it must be stable (not moving or covered by a popup in between)
-and textured (a label, not blank background).
+Before the click: the pixels around the target must be the ones OCR read. If they changed, the target is
+re-located (Jarvis: its newest frame; plain OCR: a fresh OCR of a small crop) and the click is cancelled if it
+moved more than ~2 px (OCR rounding allowed). The target area must be stable between the read and the click (not
+moving or covered by a popup in between) and textured (a label, not blank background).
 
 After the click: a downscaled before/after comparison (outer 8% of each edge ignored, like clocks and panels)
 says whether the target area changed, the page body changed, or nothing visibly changed. That is reported to
@@ -56,7 +56,8 @@ def inspect_target(before: PILImage, after: PILImage, x: int, y: int, radius: in
     return {"ok": True, "why": ""}
 
 
-def area_stable(before: PILImage, after: PILImage, x: int, y: int, radius: int = TARGET_RADIUS * 2) -> bool:
+def area_stable(before: PILImage, after: PILImage, x: int, y: int, radius: int = TARGET_RADIUS * 2,
+                share: float = STABLE_SHARE) -> bool:
     """The pixels around (x, y) are the same in both frames (nothing moving or fading there)."""
     from PIL import ImageChops
 
@@ -65,7 +66,7 @@ def area_stable(before: PILImage, after: PILImage, x: int, y: int, radius: int =
         return False
     r, g, bl = ImageChops.difference(a, b).split()
     moved = ImageChops.lighter(ImageChops.lighter(r, g), bl).point(lambda v: 255 if v >= STABLE_DELTA else 0)
-    return moved.histogram()[255] <= STABLE_SHARE * a.width * a.height
+    return moved.histogram()[255] <= share * a.width * a.height
 
 
 def compare_click(before: PILImage, after: PILImage, x: int, y: int) -> dict:
@@ -99,6 +100,26 @@ def compare_click(before: PILImage, after: PILImage, x: int, y: int) -> dict:
                 bins += 1
     body = content >= BODY_FRACTION * pixels and bins >= 4
     return {"changed": changed >= 6, "target": target, "body": body}
+
+
+def watch(before: tuple, grab, x: int, y: int, max_s: float) -> dict:
+    """compare_click against fresh frames until something changed (usually the next frame or two), at most max_s.
+    before / grab(): (image, screen offset); x, y: the click in screen px. A window that opened or moved (another
+    frame size or offset) counts as a change."""
+    import time
+
+    end = time.monotonic() + max_s
+    while True:
+        now = grab()
+        if now is None or now[1] != before[1] or now[0].size != before[0].size:
+            return {"changed": True, "target": False, "body": True}
+        px, py = x - now[1][0], y - now[1][1]
+        effect = compare_click(before[0], now[0], px, py)
+        if not effect["changed"] and not area_stable(before[0], now[0], px, py, radius=40, share=0.01):
+            effect = {"changed": True, "target": True, "body": False}  # too small for the thumbnail
+        if effect["changed"] or time.monotonic() >= end:
+            return effect
+        time.sleep(0.015)
 
 
 def effect_note(effect: dict | None) -> str:

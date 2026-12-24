@@ -2,22 +2,26 @@
 
 Vision models guess coordinates badly (measured 150-1100 px off on this laptop), so ROSE locates targets
 itself: first in the accessibility tree of the active window (exact boxes), then with OCR word boxes
-(tesseract) on the active monitor. One match is clicked; several are listed so the caller can pick one;
+on the active window. One match is clicked; several are listed so the caller can pick one;
 none is an error (then: take_screenshot, or mouse_click with coordinates).
+
+Speed (BENCHMARKS.md, section 6): the tree is asked for names first and positions only for the matches; OCR runs
+only when the tree has no match, on the window's pixels straight from memory, and re-reads only what changed; the
+fixed waits are replaced by checks: the target is where it was a moment before the press (same pixels, or the
+same element box), the pointer really is on it, and a target that isn't there yet right after a click is waited for.
 """
 
 from __future__ import annotations
 
-import contextlib
 import difflib
 import os
 import re
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from io import BytesIO
 from typing import Literal
 
-from rose.common import ToolError, run
+from rose.common import ToolError
 from rose.tools import screenshot
 
 _WORD = re.compile(r"[\w@#.+-]+", re.UNICODE)
@@ -40,20 +44,41 @@ def _score(target: list[str], cand: list[str]) -> float:
 
 
 def _tree_candidates(target: list[str], everywhere: bool = False) -> list[dict]:
+    """Elements whose name matches `target`. Two small requests instead of every element's box: all visible names,
+    then role and position of the ones that match. Layout containers are only looked at when nothing else does."""
+    global _tree_names
     try:
         from rose.tools.ui import _call
 
-        boxes = _call({"op": "boxes", "all": everywhere}, timeout=20).get("elements", [])
+        out: list[dict] = []
+        for containers in (False, True):
+            got = _call({"op": "names", "all": everywhere, "containers": containers}, timeout=20)
+            names = got.get("names", [])
+            if not containers and not everywhere:
+                _tree_names = len(names)
+            scored = [(sc, i) for i, n in enumerate(names) if (sc := _score(target, _norm(n))) >= 0.75]
+            if not scored:
+                continue
+            scored.sort(key=lambda t: (-t[0], t[1]))
+            by_index = {i: sc for sc, i in scored[:MAX_LOCATE]}
+            els = _call({"op": "locate", "gen": got["gen"], "idx": list(by_index)}, timeout=20).get("elements", [])
+            for b in els:
+                sc = by_index[b["i"]]
+                if sc < 0.9 and not b.get("actionable"):  # plain text must match closely; controls may contain it
+                    continue
+                sc += 0.05 if b.get("actionable") else 0  # prefer the button over its label
+                where = f" in '{b['window']}'" if everywhere and b.get("window") else ""
+                out.append({"text": b["name"][:80], "source": f"tree:{b['role']}{where}", "x": b["x"], "y": b["y"],
+                            "score": sc, "ref": (got["gen"], b["i"])})
+            if out:
+                break
+        return out
     except Exception:
         return []
-    out = []
-    for b in boxes:
-        sc = _score(target, _norm(b["name"]))
-        if sc >= (0.75 if b.get("actionable") else 0.9):  # plain text must match closely; controls may contain it
-            sc += 0.05 if b.get("actionable") else 0  # prefer the button over its label
-            where = f" in '{b['window']}'" if everywhere and b.get("window") else ""
-            out.append({"text": b["name"][:80], "source": f"tree:{b['role']}{where}", "x": b["x"], "y": b["y"], "score": sc})
-    return out
+
+
+MAX_LOCATE = 60  # positions asked for at most this many matching names
+_tree_names = 0  # named elements the active window's tree had at the last lookup (few = an app without a tree)
 
 
 # One thread per tesseract: two OCR passes run side by side here, and tesseract's OpenMP threads oversubscribe the
@@ -103,17 +128,48 @@ def _tsv_cached(gray, procs: list | None, prescaled: float = 1.0) -> str:
     return tsv
 
 
+_ocr_frame: tuple | None = None  # (image, screen offset) the last OCR read, to compare the target's pixels with
+
+
+def _grab_area(rect) -> tuple:
+    """(RGB image, screen offset) of a screen rectangle (None = everything), straight from memory; (None, (0, 0))
+    when the screen can't be captured."""
+    from rose import jarvis
+
+    got = jarvis.fast_grab(rect)
+    if got is not None:
+        return jarvis.as_rgb(got[0]), got[1]
+    img = screenshot._grab_x11()
+    if img is None or rect is None:
+        return img, (0, 0)
+    x0, y0, x1, y1 = screenshot._clamp(img, rect)
+    return img.crop((x0, y0, x1, y1)), (x0, y0)
+
+
+def _patch(frame: tuple | None, x: int, y: int, r: int):
+    """The square of radius `r` around screen (x, y) in a frame, with the point's position in it, or None."""
+    if frame is None or frame[0] is None:
+        return None
+    img, (ox, oy) = frame
+    x0, y0 = max(0, x - ox - r), max(0, y - oy - r)
+    x1, y1 = min(img.width, x - ox + r + 1), min(img.height, y - oy + r + 1)
+    if x1 - x0 < 12 or y1 - y0 < 12:
+        return None
+    return img.crop((x0, y0, x1, y1)), (x - ox - x0, y - oy - y0), (ox + x0, oy + y0)
+
+
 def _ocr_rows(area: str, procs: list | None = None) -> tuple[list[list[dict]], int, int, str]:
     """OCR word boxes of `area`, grouped into screen rows (left to right): (rows, offset x, offset y, label)."""
-    img = screenshot._grab_x11()
+    from rose import ocr
+
+    rect, label = screenshot.resolve_area(area)
+    img, (ox, oy) = _grab_area(rect)
     if img is None:
         raise ToolError("Can't capture the screen for OCR (X11 only).")
-    rect, label = screenshot.resolve_area(area)
-    ox = oy = 0
-    if rect is not None:
-        ox, oy, x1, y1 = screenshot._clamp(img, rect)
-        img = img.crop((ox, oy, x1, y1))
-    scale = 2 if img.width <= 2000 else 1  # small UI text reads far better enlarged
+    global _ocr_frame
+    _ocr_frame = (img, (ox, oy))
+    # tesseract reads small UI text far better enlarged; RapidOCR doesn't need it
+    scale = 2 if img.width <= 2000 and not ocr.available() else 1
     gray = img.convert("L")
     if scale > 1:
         gray = gray.resize((gray.width * scale, gray.height * scale))
@@ -178,14 +234,72 @@ def _ocr_candidates(target: list[str], area: str, procs: list | None = None) -> 
                     x1, y1 = max(w["x1"] for w in span), max(w["y1"] for w in span)
                     out.append({"text": " ".join(w["t"] for w in span)[:80], "source": "ocr",
                                 "x": round(ox + (x0 + x1) / 2), "y": round(oy + (y0 + y1) / 2),
+                                "box": (ox + x0, oy + y0, ox + x1, oy + y1),
                                 "score": sc - 0.01 * (j - i)})  # tighter span wins ties
+    if not out:
+        out = _joined_candidates(target, rows, ox, oy)
+    global _ocr_frame
+    for c in out:
+        c["seen"] = _patch(_ocr_frame, c["x"], c["y"], SEEN_RADIUS)
+    _ocr_frame = None  # only the small squares around the matches are kept
     return out, label
+
+
+def _joined_candidates(target: list[str], rows: list[list[dict]], ox: int, oy: int) -> list[dict]:
+    """Labels OCR glued to the text before them ('chatMute 3' for a Mute 3 button next to a chat line). The target
+    must begin at a word or a capital and end where a word ends; its box is its share of the letters."""
+    want = "".join(target)
+    out = []
+    if len(want) < 3:
+        return out
+    for ws in rows:
+        chars = []  # (character, starts a word or capital, ends a word, x0, x1, word)
+        for w in ws:
+            t = w["t"]
+            step = (w["x1"] - w["x0"]) / max(1, len(t))
+            for k, ch in enumerate(t):
+                if ch.isalnum():
+                    starts = k == 0 or not t[k - 1].isalnum() or (ch.isupper() and t[k - 1].islower())
+                    ends = k == len(t) - 1 or not t[k + 1].isalnum()
+                    chars.append((ch.lower()[0], starts, ends, w["x0"] + k * step, w["x0"] + (k + 1) * step, w))
+        text = "".join(c[0] for c in chars)
+        at = text.find(want)
+        while at >= 0:
+            span = chars[at:at + len(want)]
+            words = [span[0][5], *(b[5] for a, b in zip(span, span[1:], strict=False) if b[5] is not a[5])]
+            if span[0][1] and span[-1][2] and not any(_wide_gap(a, b) for a, b in zip(words, words[1:], strict=False)):
+                x0, x1 = span[0][3], span[-1][4]
+                y0, y1 = min(w["y0"] for w in words), max(w["y1"] for w in words)
+                out.append({"text": " ".join(target)[:80], "source": "ocr", "x": round(ox + (x0 + x1) / 2),
+                            "y": round(oy + (y0 + y1) / 2), "box": (ox + x0, oy + y0, ox + x1, oy + y1), "score": 0.85})
+            at = text.find(want, at + 1)
+    return out
+
+
+def _ocr_sure(words: list[str], area: str) -> tuple[list[dict], str]:
+    """OCR matches in `area`. No match in a read that was put together from parts: read it all once before saying so
+    (a part can join a label to its neighbour)."""
+    from rose import ocr
+
+    out, label = _ocr_candidates(words, area)
+    if not out and ocr.from_parts():
+        ocr.forget()
+        out, label = _ocr_candidates(words, area)
+    return out, label
+
+
+def _overlaps(a: dict, b: dict) -> bool:
+    """Two OCR phrases that share words on screen ('Archive' and 'Archive Forward' of one toolbar)."""
+    p, q = a.get("box"), b.get("box")
+    return bool(p and q) and min(p[2], q[2]) - max(p[0], q[0]) > 1 and min(p[3], q[3]) - max(p[1], q[1]) > 1
 
 
 def _dedupe(cands: list[dict]) -> list[dict]:
     cands.sort(key=lambda c: -c["score"])
     kept: list[dict] = []
     for c in cands:
+        if any(_overlaps(c, k) for k in kept):
+            continue  # the same words again with a neighbour attached: not another place
         if all(abs(c["x"] - k["x"]) > 12 or abs(c["y"] - k["y"]) > 12 for k in kept):
             kept.append(c)
     best = kept[0]["score"] if kept else 0
@@ -205,35 +319,25 @@ def _find(target: str, area: str) -> tuple[list[dict], str]:
         return _dedupe(live), "Jarvis live OCR of the screen"
     # Named controls first (exact boxes, and icons like a player's Pause are named there): the active window's
     # tree, then every visible window's tree (e.g. the other monitor). OCR only after that: it also reads words
-    # inside documents and chats, so it would find "Pause" in a sentence before the real button.
-    # The OCR pass starts right away in the background (the screen is grabbed now): most lookups miss the tree,
-    # and then the tree walk and OCR used to run one after the other. A tree hit just ignores the OCR result.
-    procs: list = []
-    pool = ThreadPoolExecutor(max_workers=2)
-    ocr_job = pool.submit(_ocr_candidates, words, area, procs)
-    wide_job = pool.submit(_ocr_candidates, words, "desktop", procs) if area == "auto" else None  # the fallback too
-    pool.shutdown(wait=False)
-
-    def tree_hit(found: list[dict], how: str) -> tuple[list[dict], str]:
-        for job in (ocr_job, wide_job):
-            if job is not None:
-                job.cancel()
-        for p in procs:  # OCR no longer needed: don't leave tesseract eating the CPU
-            with contextlib.suppress(OSError):
-                p.kill()
-        return _dedupe(found), how
-
+    # inside documents and chats, so it would find "Pause" in a sentence before the real button. An active window
+    # without a tree is read by OCR before other windows are searched: what is in front is what is meant.
+    # One after the other: OCR used to start at the same time "just in case", but a started read can't be
+    # cancelled, so every tree hit left 1-2 s of four busy cores behind and the next OCR waited for all of them.
     tree = _tree_candidates(words)
     if tree:
-        return tree_hit(tree, "accessibility tree of the active window")
-    if area == "auto":
-        tree = _tree_candidates(words, everywhere=True)
-        if tree:
-            return tree_hit(tree, "accessibility trees of all visible windows")
-    ocr, label = ocr_job.result()
+        return _dedupe(tree), "accessibility tree of the active window"
+    bare = _tree_names < 5
+    ocr, label = _ocr_sure(words, area) if bare or area != "auto" else ([], "")
     if ocr or area != "auto":
         return _dedupe(ocr), f"OCR of {label}"
-    ocr, label = wide_job.result() if wide_job is not None else _ocr_candidates(words, "desktop")
+    tree = _tree_candidates(words, everywhere=True)
+    if tree:
+        return _dedupe(tree), "accessibility trees of all visible windows"
+    if not bare:
+        ocr, label = _ocr_sure(words, area)
+        if ocr:
+            return _dedupe(ocr), f"OCR of {label}"
+    ocr, label = _ocr_sure(words, "desktop")
     return _dedupe(ocr), f"OCR of {label}"
 
 
@@ -264,56 +368,54 @@ def click_on_screen(target: str, button: Literal["left", "right", "middle", "non
                     pick: int = 0, area: Literal["auto", "active_window", "desktop"] = "auto") -> str:
     """Click visible text ("Send", a tab or link name) at its exact position (tree, else OCR, all monitors).
     button='none' = hover. Several matches: lists them; call again with pick=N."""
+    from rose import clickcheck, effects
     from rose.tools import input as inp
 
     inp._check()
     c = _choose(target, area, pick)
-    checked = button != "none" and c["source"] in ("ocr", "jarvis")
-    hover = None
-    if checked:
-        # Aimed by OCR (not an exact tree box): show where the click lands, make sure the text is still there
-        # (not moved more than ~2 px, not blank, not covered), and afterwards report whether it did anything.
-        # The screen was still moving (page loading, animation, popup fading)? Wait until it settles around
-        # the target, find it again and retry once, instead of refusing straight away.
+    if button != "none":
+        # Right before the click: is the target still where it was found? The screen was still moving (page
+        # loading, animation, popup fading)? Wait until it settles around the target, find it again and retry
+        # once, instead of refusing straight away.
         try:
             _verify_target(c, _norm(target))
         except _Unsettled:
             _wait_settled(c["x"], c["y"])
             c = _choose(target, area, pick)
-            checked = c["source"] in ("ocr", "jarvis")
-            if checked:
-                try:
-                    _verify_target(c, _norm(target))
-                except _Unsettled as e:
-                    raise ToolError(f"{e} (still changing after waiting {SETTLE_MAX_S:g} s for it to settle). "
-                                    "Nothing was clicked.") from None
+            try:
+                _verify_target(c, _norm(target))
+            except _Unsettled as e:
+                raise ToolError(f"{e} (still changing after waiting {SETTLE_MAX_S:g} s for it to settle). "
+                                "Nothing was clicked.") from None
     inp._move(c["x"], c["y"])
     if button == "none":
         return f"Moved the mouse to '{c['text']}' at screen ({c['x']}, {c['y']}) [found via {c['source']}]. Not clicked."
+    # Aimed by OCR (not an exact tree box): afterwards report whether the click did anything.
+    checked = c["source"] in ("ocr", "jarvis")
+    hover = None
+    if checked and not effects.reporting():  # else the [after] line says it
+        inp.time.sleep(HOVER_PAINT_S)  # let hover styling show so it isn't mistaken for the click's effect
+        hover = _grab_around(c)
+    inp._click(button, clicks, at=(c["x"], c["y"]))
+    effect = clickcheck.watch(hover, lambda: _grab_around(c), c["x"], c["y"], EFFECT_WAIT_S) if hover else None
     if checked:
-        inp.time.sleep(0.06)  # let hover styling settle so it isn't mistaken for the click's effect
-        hover = screenshot._grab_x11()
-    btn = {"left": "1", "middle": "2", "right": "3"}[button]
-    run(["xdotool", "click", "--repeat", str(max(1, min(clicks, 3))), "--delay", "80", btn])
-    effect = None
-    if hover is not None:
-        inp.time.sleep(EFFECT_WAIT_S)
-        after = screenshot._grab_x11()
-        if after is not None:
-            from rose import clickcheck
-            effect = clickcheck.compare_click(hover, after, c["x"], c["y"])
-    else:
-        inp.time.sleep(0.15)
+        _reread_soon(area)
+    out = (f"{button.capitalize()}-clicked '{c['text']}' at screen ({c['x']}, {c['y']}) [found via {c['source']}]."
+           + clickcheck.effect_note(effect))
+    if effects.reporting():
+        return out  # the [after] line names the active window
     act = inp._active()
-    from rose import clickcheck
-    return (f"{button.capitalize()}-clicked '{c['text']}' at screen ({c['x']}, {c['y']}) [found via {c['source']}]."
-            + clickcheck.effect_note(effect)
-            + (f" Active window now: '{act['title'][:80]}'." if act else ""))
+    return out + (f" Active window now: '{act['title'][:80]}'." if act else "")
 
 
-EFFECT_WAIT_S = 0.3  # after an OCR-aimed click, wait this long before comparing frames
+EFFECT_WAIT_S = 0.3  # after an OCR-aimed click, watch at most this long for something to change
+HOVER_PAINT_S = 0.03
 SETTLE_MAX_S = 2.0  # a moving target: wait at most this long for the area around it to stop changing
-SETTLE_STEP_S = 0.12
+SETTLE_STEP_S = 0.04
+APPEAR_S = 1.0  # a target missing right after a click (menu or page still opening): keep looking this long
+AFTER_CLICK_S = 2.0  # ... when ROSE clicked at most this long ago
+SAME_SHARE = 0.01  # more of those pixels changed: read the spot again (another short label is only ~2%)
+SEEN_RADIUS = 28  # px around the target that must look the same as when it was found
 
 
 class _Unsettled(ToolError):
@@ -321,7 +423,15 @@ class _Unsettled(ToolError):
 
 
 def _choose(target: str, area: str, pick: int) -> dict:
+    import time
+
+    from rose.tools import input as inp
+
     cands, how = _find(target, area)
+    end = time.monotonic() + APPEAR_S
+    while not cands and time.monotonic() < end and time.monotonic() - inp._last_click < AFTER_CLICK_S + APPEAR_S:
+        time.sleep(0.06)  # just clicked: the menu, dialog or page with this target may still be opening
+        cands, how = _find(target, area)
     if not cands:
         raise ToolError(f"'{target}' isn't visible on screen ({how}). Check with take_screenshot "
                         "(include_image=false for text), scroll, or open the right window first. Nothing was clicked.")
@@ -334,46 +444,124 @@ def _choose(target: str, area: str, pick: int) -> dict:
     return cands[(pick or 1) - 1]
 
 
+def _grab_around(c: dict) -> tuple | None:
+    """(frame, offset) of the active window (where an OCR target was found), or of the whole screen."""
+    from rose import jarvis
+
+    rect = jarvis.active_geometry()
+    if rect is None or not (rect[0] <= c["x"] < rect[0] + rect[2] and rect[1] <= c["y"] < rect[1] + rect[3]):
+        rect = None
+    img, off = _grab_area(rect)
+    return (img, off) if img is not None else None
+
+
+def _look(x: int, y: int, r: int) -> tuple | None:
+    """The square around screen (x, y) as it is now (see _patch)."""
+    return _patch(_grab_area((x - r, y - r, 2 * r + 1, 2 * r + 1)), x, y, r)
+
+
 def _wait_settled(x: int, y: int, timeout: float = SETTLE_MAX_S) -> bool:
-    """Wait until two frames in a row show the same pixels around (x, y). False on timeout."""
+    """Wait until two looks in a row show the same pixels around (x, y). False on timeout."""
     import time
 
     from rose import clickcheck
 
     end = time.monotonic() + timeout
-    prev = screenshot._grab_x11()
+    prev = _look(x, y, SEEN_RADIUS)
     while time.monotonic() < end:
         time.sleep(SETTLE_STEP_S)
-        cur = screenshot._grab_x11()
+        cur = _look(x, y, SEEN_RADIUS)
         if prev is None or cur is None:
             return False
-        if clickcheck.area_stable(prev, cur, x, y):
+        if clickcheck.area_stable(prev[0], cur[0], *cur[1]):
             return True
         prev = cur
     return False
 
 
 def _verify_target(c: dict, words: list[str]) -> None:
-    """Before an OCR/Jarvis click: preview ring, re-locate (cancel if moved > ~2 px), blank/obscured check."""
-    from rose import clickcheck, jarvis
+    """Right before a click: the target must still be where it was found.
 
-    first = screenshot._grab_x11()
-    jarvis.show_ring(c["x"], c["y"])
+    Tree: the element's box is asked again (one cheap call). OCR: the pixels around it must be the ones that were
+    read; if they changed, a fresh OCR of a small crop must find the text at the same spot. OCR and Jarvis targets
+    must also not be blank. config click_preview_ms > 0 shows a ring on OCR targets first (off by default)."""
+    from rose import clickcheck, jarvis
+    from rose.config import load_config
+
+    if c["source"].startswith("tree:"):
+        return _verify_element(c)
+    if c["source"] not in ("ocr", "jarvis"):
+        return None
+    x, y = c["x"], c["y"]
+    preview = int(load_config(copy=False).get("click_preview_ms", 0) or 0)
+    first = c.get("seen") or _look(x, y, SEEN_RADIUS)
+    if preview > 0:
+        jarvis.show_ring(x, y, ms=min(preview, 2000))
     if c["source"] == "jarvis":
         if not jarvis.still_there(c, words):
             raise _Unsettled(f"'{c['text']}' moved on screen before the click")
-    elif first is not None:
-        fresh = clickcheck.relocate_ocr(first, c, words)
+    now = _look(x, y, SEEN_RADIUS)
+    if first is None or now is None:
+        return None
+    if c["source"] == "ocr" and not clickcheck.area_stable(first[0], now[0], *now[1], share=SAME_SHARE):
+        frame = _grab_area((x - 260, y - 70, 521, 141))
+        fresh = clickcheck.relocate_ocr(frame[0], {**c, "x": x - frame[1][0], "y": y - frame[1][1]}, words)
+        if fresh is not None:
+            fresh = {**fresh, "x": fresh["x"] + frame[1][0], "y": fresh["y"] + frame[1][1]}
         if clickcheck.moved(c, fresh, RELOCATE_TOLERANCE):
             where = "isn't there any more" if fresh is None else f"moved to ({fresh['x']}, {fresh['y']})"
             raise _Unsettled(f"'{c['text']}' {where}")
-    second = screenshot._grab_x11()
-    if first is not None and second is not None:
-        check = clickcheck.inspect_target(first, second, c["x"], c["y"])
-        if not check["ok"]:
-            if "changed" in check["why"]:
-                raise _Unsettled(f"Not clicking '{c['text']}': {check['why']}")
-            raise ToolError(f"Not clicking '{c['text']}': {check['why']}. Nothing was clicked.")
+        first, now = now, _look(x, y, SEEN_RADIUS)  # it is there but looks different: is it still changing?
+        if now is None:
+            return None
+    check = clickcheck.inspect_target(first[0], now[0], *now[1])
+    if not check["ok"]:
+        if "changed" in check["why"]:
+            raise _Unsettled(f"Not clicking '{c['text']}': {check['why']}")
+        raise ToolError(f"Not clicking '{c['text']}': {check['why']}. Nothing was clicked.")
+    return None
+
+
+def _verify_element(c: dict) -> None:
+    """A tree target: same element, still showing, in the same place."""
+    if "ref" not in c:
+        return
+    from rose import clickcheck
+    from rose.tools.ui import _call
+
+    gen, i = c["ref"]
+    try:
+        els = _call({"op": "locate", "gen": gen, "idx": [i]}, timeout=3).get("elements", [])
+    except ToolError:
+        return  # another lookup replaced the list, or the helper restarted: the box is milliseconds old anyway
+    if not els:
+        raise _Unsettled(f"'{c['text']}' isn't there any more")
+    if clickcheck.moved(c, els[0], RELOCATE_TOLERANCE):
+        raise _Unsettled(f"'{c['text']}' moved to ({els[0]['x']}, {els[0]['y']})")
 
 
 RELOCATE_TOLERANCE = 3  # px: a fresh crop OCR may round the centre by a pixel or two
+
+_reread = threading.Lock()
+
+
+def _reread_soon(area: str) -> None:
+    """After an OCR-aimed click, read what the click changed in the background: the next click in this window then
+    finds its text ready. Same rules as every screen read (jarvis.pause_reason), one at a time, memory only."""
+    from rose import jarvis, ocr
+
+    if not ocr.available() or not _reread.acquire(blocking=False):
+        return
+
+    def work():
+        import time
+        try:
+            time.sleep(0.35)
+            if jarvis.pause_reason() is None:
+                _ocr_rows("active_window" if area == "auto" else area)
+        except Exception:
+            pass
+        finally:
+            _reread.release()
+
+    threading.Thread(target=work, name="rose-reread", daemon=True).start()

@@ -237,8 +237,9 @@ def test_click_on_screen_retries_once_after_the_screen_settles(monkeypatch):
     monkeypatch.setattr(inp, "_check", lambda: None)
     monkeypatch.setattr(inp, "_move", lambda x, y: None)
     monkeypatch.setattr(inp, "_active", lambda: None)
-    monkeypatch.setattr(pointer, "run", lambda *a, **k: b"")
-    monkeypatch.setattr(pointer.screenshot, "_grab_x11", lambda: None)
+    monkeypatch.setattr(inp, "_click", lambda *a, **k: None)
+    monkeypatch.setattr(pointer, "_grab_around", lambda c: None)
+    monkeypatch.setattr(pointer, "_reread_soon", lambda area: None)
     monkeypatch.setattr(pointer, "_find", lambda t, a: ([{"text": "Send", "x": 10, "y": 10, "source": "ocr"}], "ocr"))
     tries, settled = [], []
 

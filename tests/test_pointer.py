@@ -25,10 +25,11 @@ def clicks(monkeypatch):
     monkeypatch.setattr(inp, "_move", lambda x, y: done.append(("move", x, y)))
     monkeypatch.setattr(inp, "_active", lambda: {"title": "Mail"})
     monkeypatch.setattr(inp.time, "sleep", lambda s: None)
-    monkeypatch.setattr(pointer, "run", lambda cmd, **k: done.append(tuple(cmd)) or b"")
+    monkeypatch.setattr(inp, "_click", lambda button="left", clicks=1, at=None: done.append(("click", button, at)))
     # OCR-aimed clicks are verified against real frames; that has its own tests (tests/test_jarvis_extras.py)
     monkeypatch.setattr(pointer, "_verify_target", lambda c, words: None)
-    monkeypatch.setattr(pointer.screenshot, "_grab_x11", lambda: None)
+    monkeypatch.setattr(pointer, "_grab_around", lambda c: None)
+    monkeypatch.setattr(pointer, "_reread_soon", lambda area: None)
     return done
 
 
@@ -36,7 +37,7 @@ def test_one_match_is_clicked(clicks, monkeypatch):
     monkeypatch.setattr(pointer, "_find", lambda t, a: ([{"text": "Send", "source": "tree:push button", "x": 50, "y": 60,
                                                           "score": 1.0}], "tree"))
     msg = pointer.click_on_screen("Send")
-    assert ("move", 50, 60) in clicks and "Left-clicked 'Send' at screen (50, 60)" in msg
+    assert clicks == [("move", 50, 60), ("click", "left", (50, 60))] and "Left-clicked 'Send' at screen (50, 60)" in msg
 
 
 def test_several_matches_are_listed_not_clicked(clicks, monkeypatch):

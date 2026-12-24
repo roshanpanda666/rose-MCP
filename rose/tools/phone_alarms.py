@@ -24,6 +24,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
+from rose import phone_fast
 from rose.common import ToolError
 from rose.tools import phone
 from rose.tools import phone_actions as A
@@ -85,6 +86,7 @@ class Screen:
 
 
 def _dump() -> ET.Element:
+    phone_fast.release()  # Android lets one screen reader connect at a time
     raw = phone._adb("exec-out", "uiautomator", "dump", "/dev/tty", timeout=20)
     xml = raw[raw.find("<?xml"):raw.rfind(">") + 1] if "<?xml" in raw else ""
     if not xml:
